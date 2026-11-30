@@ -1,6 +1,7 @@
 /*
-    XPBD demo program solving distance constraints for an infinitely stiff cloth
-    Note: Lambda is also referred to as "l"
+    XPBD demo program solving distance constraints for an infinitely stiff cloth.
+    - Currently there is not bending or shrear constraints, only stretch
+    - dl is delta lambda
 */
 
 #include <raylib.h>
@@ -35,37 +36,85 @@ typedef struct {
 
 static const Vector3 gravity = { 0.0f, -9.81f, 0.0f };
 
+// Unsafe: Can go past array bounds. Assumes pointer is array start
+u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width, u32 height, float spacing) { 
+    u32 n_constraints = 0;
+    for (u32 h = 0; h < height; h++) {
+        for (u32 w = 0; w < width; w++) {
+            float x = -(float)w * spacing;
+            float y = -(float)h * spacing;
+
+            // Temporary offset
+            y += 5;
+            x += 5;
+
+            *particles = (Particle) {
+                .prev_pos = { x, y, 0.0f },
+                .pos = { x, y, 0.0f }, 
+                .w = (w + h == 0) ? 0.0f : 1.0f 
+            };
+
+            if (w < width - 1) {
+                *constraints = (DistanceConstraint) {
+                    .p1 = h*width + w, 
+                    .p2 = h*width + w + 1, 
+                    .rest_distance = 2.0f, 
+                    .compliance = 0.0f, 
+                    .lambda = 0.0f
+                };
+                constraints++;
+                n_constraints++;
+            }
+
+            if (h < height - 1) {
+                *constraints = (DistanceConstraint) {
+                    .p1 = h*width + w, 
+                    .p2 = h*width + w + width, 
+                    .rest_distance = spacing, 
+                    .compliance = 0.0f, 
+                    .lambda = 0.0f
+                };
+                constraints++;
+                n_constraints++;
+            }
+
+            particles++;
+        }
+    }
+    return n_constraints;
+} 
+
 int main(void) {
 
     InitWindow(1080, 720, "XPBD");
     SetTargetFPS(60);
     Camera camera = {
-        .position   = { 0.0f, 3.0f, 12.5f },
+        .position   = { 0.0f, 3.0f, 17.5f },
         .target     = { 0.0f, 3.0f,  0.0f },
         .up         = { 0.0f, 1.0f,  0.0f },
         .fovy       = 45.0f,
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    Particle particles[] = {
-        { .prev_pos = { 0.0f, 5.0f, 0.0f }, .pos = { 0.0f, 5.0f, 0.0f }, .w = 0.0f }, // Fixed anchor
-        { .prev_pos = { 2.0f, 5.0f, 0.0f }, .pos = { 2.0f, 5.0f, 0.0f }, .w = 1.0f },
-        { .prev_pos = { 2.0f, 3.0f, 0.0f }, .pos = { 2.0f, 3.0f, 0.0f }, .w = 1.0f },
-        { .prev_pos = { 0.0f, 3.0f, 0.0f }, .pos = { 0.0f, 3.0f, 0.0f }, .w = 1.0f },
-    };
-    const u32 n_particles = ARR_LEN(particles);
+    
+    const u32 width = 12;
+    const u32 height = 15;
+    const u32 n_particles = width * height;
 
-    Color color_buffer[] = {BLUE, RED, RED, RED};
+    Particle particles[n_particles];
+    DistanceConstraint constraints[width * height * 2]; // Allocate more
+    const u32 n_constraints = create_cloth(particles, constraints, width, height, 2.0f);
 
-    DistanceConstraint distance_constraints[] = {
-        { .p1 = 0, .p2 = 1, .rest_distance = 2.0f, .compliance = 0.0f, .lambda = 0.0f },
-        { .p1 = 1, .p2 = 2, .rest_distance = 2.0f, .compliance = 0.0f, .lambda = 0.0f },
-        { .p1 = 2, .p2 = 3, .rest_distance = 2.0f, .compliance = 0.0f, .lambda = 0.0f },
-        { .p1 = 3, .p2 = 0, .rest_distance = 2.0f, .compliance = 0.0f, .lambda = 0.0f },
-    };
-    const u32 n_constraints = ARR_LEN(distance_constraints);
+    Color color_buffer[n_particles];
+    for (u32 i = 0; i < n_particles; i++) {
+        color_buffer[i] = RED;
+    }
 
-    const u32 n_steps = 10;
+    // Anchor top 2 corners
+    color_buffer[0]       = BLUE; particles[0].w        = 0;
+    color_buffer[width-1] = BLUE; particles[width-1].w  = 0;  
+
+    const u32 n_steps = 5;
     f64 prev_time = GetTime();
 
     while (!WindowShouldClose()) {
@@ -74,24 +123,23 @@ int main(void) {
         prev_time = time;
 
         for (u32 s = 0; s < n_steps; s++) {
-
             
             /* Predict positions
                vel_n <-- vel_(n-1) + acc_(n-1)*dt  
                pos_n <-- pos_(n-1) + vel_n*dt     */
-            for (u32 p = 0; p < n_particles; p++) {     
+            for (u32 p = 0; p < n_particles; p++) {   
                 Particle* particle = &particles[p];
                 if (particle->w == 0.0f) { // Skip fixed particles
                     continue;
                 } 
                 particle->prev_pos = particle->pos;
-                particle->vel      = Vector3Add(particle->vel, Vector3Scale(gravity, (f32)dt));
+                particle->vel      = Vector3Add(particle->vel, Vector3Scale(gravity,       (f32)dt));
                 particle->pos      = Vector3Add(particle->pos, Vector3Scale(particle->vel, (f32)dt));
             }       
 
             // Solve distance constraints
             for (u32 c = 0; c < n_constraints; c++) {
-                DistanceConstraint* constraint = &distance_constraints[c];
+                DistanceConstraint* constraint = &constraints[c];
                 Particle* p1 = &particles[constraint->p1];
                 Particle* p2 = &particles[constraint->p2];
 
@@ -119,7 +167,6 @@ int main(void) {
             }
         }
 
-        
         if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { goto ray_collision_end; }
         Ray ray = GetScreenToWorldRay(GetMousePosition(), camera);
         for (u32 p = 0; p < n_particles; p++) {
@@ -132,12 +179,30 @@ int main(void) {
         }
         ray_collision_end:
 
+        // Camera panning
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {   
+            Vector2 mouse_delta = GetMouseDelta();
+            camera.position.x  -= 0.02f * mouse_delta.x;
+            camera.position.y  += 0.02f * mouse_delta.y;
+            camera.target.x    -= 0.02f * mouse_delta.x;
+            camera.target.y    += 0.02f * mouse_delta.y;
+        }
+        
+        // Camera zoom
+        float wheel_move   = GetMouseWheelMove();
+        camera.position.z -= 2.0f * wheel_move;
+        
         BeginDrawing();
             ClearBackground(RAYWHITE);
             DrawFPS(5, 5);
             BeginMode3D(camera);
                 for (u32 p = 0; p < n_particles; p++) {
                     DrawSphere(particles[p].pos, 0.25f, color_buffer[p]);
+                }
+                for (u32 c = 0; c < n_constraints; c++) {
+                    Particle* p1 = &particles[constraints[c].p1];
+                    Particle* p2 = &particles[constraints[c].p2];
+                    DrawLine3D(p1->pos, p2->pos, GREEN);
                 }
             EndMode3D();
         EndDrawing();
