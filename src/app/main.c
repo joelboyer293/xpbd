@@ -1,6 +1,6 @@
 /*
     XPBD demo program solving distance constraints for an infinitely stiff cloth.
-    - Currently there is not bending or shrear constraints, only stretch
+    - Currently there is no bending constraint and no self-collision
     - dl is delta lambda
 */
 
@@ -37,13 +37,13 @@ typedef struct {
 static const Vector3 gravity = { 0.0f, -9.81f, 0.0f };
 
 // Unsafe: Can go past array bounds. Assumes pointer is array start
-u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width, u32 height, float spacing) { 
+u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width, u32 height, f32 spacing, f32 compliance) { 
     float shear_distance = sqrtf(spacing*spacing + spacing*spacing); 
     u32 n_constraints = 0;
     for (u32 h = 0; h < height; h++) {
         for (u32 w = 0; w < width; w++) {
-            float x = -(float)w * spacing;
-            float y = -(float)h * spacing;
+            f32 x = -(f32)w * spacing;
+            f32 y = -(f32)h * spacing;
 
             // Temporary offset
             y += 5;
@@ -52,7 +52,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
             *particles = (Particle) {
                 .prev_pos = { x, y, 0.0f },
                 .pos = { x, y, 0.0f }, 
-                .w = (w + h == 0) ? 0.0f : 1.0f 
+                .w = 10.0f
             };
             
             // Horizontal stretch
@@ -60,8 +60,8 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
                 *constraints = (DistanceConstraint) {
                     .p1 = h*width + w, 
                     .p2 = h*width + w + 1, 
-                    .rest_distance = 2.0f, 
-                    .compliance = 0.0f, 
+                    .rest_distance = spacing, 
+                    .compliance = compliance/2, 
                     .lambda = 0.0f
                 };
                 constraints++;
@@ -74,7 +74,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
                     .p1 = h*width + w, 
                     .p2 = h*width + w + width, 
                     .rest_distance = spacing, 
-                    .compliance = 0.0f, 
+                    .compliance = compliance/2, 
                     .lambda = 0.0f
                 };
                 constraints++;
@@ -87,7 +87,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
                     .p1 = h*width + w, 
                     .p2 = h*width + w + (width + 1), 
                     .rest_distance = shear_distance, 
-                    .compliance = 0.0f, 
+                    .compliance = compliance*2, 
                     .lambda = 0.0f
                 };
                 constraints++;
@@ -100,7 +100,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
                     .p1 = h*width + w, 
                     .p2 = h*width + w + (width - 1), 
                     .rest_distance = shear_distance, 
-                    .compliance = 0.0f, 
+                    .compliance = compliance*2, 
                     .lambda = 0.0f
                 };
                 constraints++;
@@ -125,14 +125,20 @@ int main(void) {
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    const u32 width = 7;
-    const u32 height = 4;
+    const u32 width = 4;
+    const u32 height = 9;
     const u32 n_particles = width * height;
 
     Particle particles[n_particles];
     DistanceConstraint constraints[width * height * 4]; // Allocate more
-    const u32 n_constraints = create_cloth(particles, constraints, width, height, 2.0f);
+    const u32 n_constraints = create_cloth(particles, constraints, width, height, 2.0f, 0.01f);
 
+    for (u32 p = 0; p < n_particles; p++) {
+        Particle* particle = &particles[p]; 
+        particle->pos = Vector3RotateByAxisAngle(particle->pos, (Vector3){1, 0, 0}, 1.0f);
+        particle->prev_pos = particle->pos;
+    }
+    
     Color color_buffer[n_particles];
     for (u32 i = 0; i < n_particles; i++) {
         color_buffer[i] = RED;
@@ -142,7 +148,7 @@ int main(void) {
     color_buffer[0]       = BLUE; particles[0].w        = 0;
     color_buffer[width-1] = BLUE; particles[width-1].w  = 0;  
 
-    const u32 n_steps = 5;
+    const u32 n_steps = 10;
     f64 prev_time = GetTime();
 
     while (!WindowShouldClose()) {
@@ -174,12 +180,15 @@ int main(void) {
                 f32 w_sum = p1->w + p2->w;
                 if (w_sum == 0.0f) { continue; } // Two fixed particles
 
-                Vector3 diff = Vector3Subtract(p2->pos, p1->pos); 
-                f32 distance = Vector3Length(diff);
+                Vector3 pos_diff = Vector3Subtract(p2->pos, p1->pos); 
+                f32 distance = Vector3Length(pos_diff);
                 f32 C = distance - constraint->rest_distance;
-                Vector3 n = Vector3Normalize(diff);
+                Vector3 n = Vector3Normalize(pos_diff);
 
-                f32 dl = -C / w_sum;
+                f32 compliance = constraint->compliance;
+                f32 a  = (float)(compliance / (dt*dt));
+                f32 dl = -C / (w_sum + a);
+
                 Vector3 delta1 = Vector3Scale(n, -p1->w * dl);
                 Vector3 delta2 = Vector3Scale(n,  p2->w * dl);
 
@@ -190,8 +199,8 @@ int main(void) {
             // Update velocities
             for (u32 p = 0; p < n_particles; p++) {
                 Particle* particle = &particles[p];
-                Vector3 diff = Vector3Subtract(particle->pos, particle->prev_pos);
-                particles[p].vel = Vector3Scale(diff, (f32)(1.0/dt));
+                Vector3 pos_diff = Vector3Subtract(particle->pos, particle->prev_pos);
+                particles[p].vel = Vector3Scale(pos_diff, (f32)(1.0/dt));
             }
         }
 
