@@ -1,1 +1,1 @@
-gcc src/app/main.c -std=c11 -pedantic -Wall -Wextra -Wconversion -Wdouble-promotion -O0 -g3 -lraylib -lm -o xpbd
+gcc src/app/main.c -std=c11 -pedantic -Wall -Wextra -Wconversion -Wdouble-promotion -O0 -g3 -lraylib -lm -isystem third_party/raygui -o xpbd

@@ -7,6 +7,10 @@
 #include <raylib.h>
 #include <raymath.h>
 #include <stdint.h>
+#include <stdio.h>
+
+#define RAYGUI_IMPLEMENTATION
+#include <raygui.h>
 
 #define ARR_LEN(arr) ( sizeof(arr) / sizeof(arr[0]) )
 #define FLIPPED(boolean) ( (boolean) ? 0 : 1 )
@@ -125,14 +129,19 @@ int main(void) {
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    const u32 width = 4;
-    const u32 height = 9;
+    const u32 width = 8;
+    const u32 height = 12;
     const u32 n_particles = width * height;
 
-    Particle particles[n_particles];
-    DistanceConstraint constraints[width * height * 4]; // Allocate more
-    const u32 n_constraints = create_cloth(particles, constraints, width, height, 2.0f, 0.01f);
+    // Changeable in GUI
+    f32 dynamic_compliance = 0.01f;
+    u32 dynamic_steps      = 5;
 
+    Particle particles[n_particles];
+    DistanceConstraint constraints[width * height * 4]; // Allocate more than needed
+    const u32 n_constraints = create_cloth(particles, constraints, width, height, 2.0f, dynamic_compliance);
+
+    // Rotate the cloth
     for (u32 p = 0; p < n_particles; p++) {
         Particle* particle = &particles[p]; 
         particle->pos = Vector3RotateByAxisAngle(particle->pos, (Vector3){1, 0, 0}, 1.0f);
@@ -148,15 +157,14 @@ int main(void) {
     color_buffer[0]       = BLUE; particles[0].w        = 0;
     color_buffer[width-1] = BLUE; particles[width-1].w  = 0;  
 
-    const u32 n_steps = 10;
     f64 prev_time = GetTime();
 
     while (!WindowShouldClose()) {
         f64 time = GetTime();
-        f64 dt = (time - prev_time) / n_steps;
+        f64 dt = (time - prev_time) / dynamic_steps;
         prev_time = time;
 
-        for (u32 s = 0; s < n_steps; s++) {
+        for (u32 s = 0; s < dynamic_steps; s++) {
             
             /* Predict positions
                vel_n <-- vel_(n-1) + acc_(n-1)*dt  
@@ -186,7 +194,7 @@ int main(void) {
                 Vector3 n = Vector3Normalize(pos_diff);
 
                 f32 compliance = constraint->compliance;
-                f32 a  = (float)(compliance / (dt*dt));
+                f32 a  = (f32)((f64)compliance / (dt*dt));
                 f32 dl = -C / (w_sum + a);
 
                 Vector3 delta1 = Vector3Scale(n, -p1->w * dl);
@@ -204,6 +212,7 @@ int main(void) {
             }
         }
 
+        // Anchoring particles
         if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { goto ray_collision_end; }
         Ray ray = GetScreenToWorldRay(GetMousePosition(), camera);
         for (u32 p = 0; p < n_particles; p++) {
@@ -228,6 +237,21 @@ int main(void) {
         // Camera zoom
         float wheel_move   = GetMouseWheelMove();
         camera.position.z -= 2.0f * wheel_move;
+
+        // Dynamic settings
+        char dynamic_compliance_str[128];
+        sprintf(dynamic_compliance_str, "Compliance: %f", (f64)dynamic_compliance);
+        DrawText(dynamic_compliance_str, 10, 50, 20, BLACK);
+        GuiSlider((Rectangle){10,70,250,25}, "0", "0.35", &dynamic_compliance, 0, 0.35f);
+        for (u32 c = 0; c < n_constraints; c++) {
+            constraints[c].compliance = dynamic_compliance;
+        }
+        char dynamic_step_str[128];
+        f32 float_step = (f32)(dynamic_steps);
+        sprintf(dynamic_step_str, "Step per frame: %u", dynamic_steps);
+        DrawText(dynamic_step_str, 10, 105, 20, BLACK);
+        GuiSlider((Rectangle){10,125,250,25}, "0", "25", &float_step, 0, 25.0f);
+        dynamic_steps = (u32)(float_step + 0.5f);
         
         BeginDrawing();
             ClearBackground(RAYWHITE);
