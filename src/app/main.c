@@ -38,6 +38,7 @@ static const Vector3 gravity = { 0.0f, -9.81f, 0.0f };
 
 // Unsafe: Can go past array bounds. Assumes pointer is array start
 u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width, u32 height, float spacing) { 
+    float shear_distance = sqrtf(spacing*spacing + spacing*spacing); 
     u32 n_constraints = 0;
     for (u32 h = 0; h < height; h++) {
         for (u32 w = 0; w < width; w++) {
@@ -53,7 +54,8 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
                 .pos = { x, y, 0.0f }, 
                 .w = (w + h == 0) ? 0.0f : 1.0f 
             };
-
+            
+            // Horizontal stretch
             if (w < width - 1) {
                 *constraints = (DistanceConstraint) {
                     .p1 = h*width + w, 
@@ -66,11 +68,38 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
                 n_constraints++;
             }
 
+            // Vertical stretch
             if (h < height - 1) {
                 *constraints = (DistanceConstraint) {
                     .p1 = h*width + w, 
                     .p2 = h*width + w + width, 
                     .rest_distance = spacing, 
+                    .compliance = 0.0f, 
+                    .lambda = 0.0f
+                };
+                constraints++;
+                n_constraints++;
+            }
+            
+            // Shear #1
+            if (h < height - 1 && w < width - 1) {
+                *constraints = (DistanceConstraint) {
+                    .p1 = h*width + w, 
+                    .p2 = h*width + w + (width + 1), 
+                    .rest_distance = shear_distance, 
+                    .compliance = 0.0f, 
+                    .lambda = 0.0f
+                };
+                constraints++;
+                n_constraints++;
+            }
+
+            // Shear #2
+            if (h < height - 1 && w > 0) {
+                *constraints = (DistanceConstraint) {
+                    .p1 = h*width + w, 
+                    .p2 = h*width + w + (width - 1), 
+                    .rest_distance = shear_distance, 
                     .compliance = 0.0f, 
                     .lambda = 0.0f
                 };
@@ -96,13 +125,12 @@ int main(void) {
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    
-    const u32 width = 12;
-    const u32 height = 15;
+    const u32 width = 7;
+    const u32 height = 4;
     const u32 n_particles = width * height;
 
     Particle particles[n_particles];
-    DistanceConstraint constraints[width * height * 2]; // Allocate more
+    DistanceConstraint constraints[width * height * 4]; // Allocate more
     const u32 n_constraints = create_cloth(particles, constraints, width, height, 2.0f);
 
     Color color_buffer[n_particles];
