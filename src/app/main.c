@@ -129,7 +129,7 @@ int main(void) {
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    const u32 width = 8;
+    const u32 width = 10;
     const u32 height = 12;
     const u32 n_particles = width * height;
 
@@ -256,6 +256,21 @@ int main(void) {
         BeginDrawing();
             ClearBackground(RAYWHITE);
             DrawFPS(5, 5);
+
+            char n_particles_str[128];
+            sprintf(n_particles_str, "Particles: %u", n_particles);
+            DrawText(n_particles_str, 100, 5, 20, GRAY);
+
+            char n_constraints_str[128];
+            sprintf(n_constraints_str, "Constraints: %u", n_constraints);
+            DrawText(n_constraints_str, 250, 5, 20, GRAY);
+
+            char estimated_memory_str[128];
+            f32 estimated_memory = (f32)((n_constraints * sizeof(DistanceConstraint)) + (n_particles * sizeof(Particle)));
+            f32 estimated_memory_kb = estimated_memory / 1024.0f;
+            sprintf(estimated_memory_str, "Estimated memory: %f KB", (f64)estimated_memory_kb);
+            DrawText(estimated_memory_str, 450, 5, 20, GRAY);
+
             BeginMode3D(camera);
                 for (u32 p = 0; p < n_particles; p++) {
                     DrawSphere(particles[p].pos, 0.25f, color_buffer[p]);
