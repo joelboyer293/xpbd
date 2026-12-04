@@ -120,7 +120,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
 int main(void) {
 
     InitWindow(1080, 720, "XPBD");
-    SetTargetFPS(60);
+    SetTargetFPS(180);
     Camera camera = {
         .position   = { 0.0f, 3.0f, 17.5f },
         .target     = { 0.0f, 3.0f,  0.0f },
@@ -129,8 +129,8 @@ int main(void) {
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    const u32 width = 10;
-    const u32 height = 12;
+    const u32 width = 25;
+    const u32 height = 25;
     const u32 n_particles = width * height;
 
     // Changeable in GUI
@@ -273,7 +273,7 @@ int main(void) {
 
             BeginMode3D(camera);
                 for (u32 p = 0; p < n_particles; p++) {
-                    DrawSphere(particles[p].pos, 0.25f, color_buffer[p]);
+                    DrawSphereWires(particles[p].pos, 0.25f, 3, 3, color_buffer[p]); 
                 }
                 for (u32 c = 0; c < n_constraints; c++) {
                     Particle* p1 = &particles[constraints[c].p1];
