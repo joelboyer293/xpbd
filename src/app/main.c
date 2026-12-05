@@ -3,6 +3,7 @@
     - Currently there is no bending constraint and no self-collision
     - dl is delta lambda
 */
+#define _POSIX_C_SOURCE 199309L
 
 #include <raylib.h>
 #include <raymath.h>
@@ -10,12 +11,17 @@
 #include <stdio.h>
 
 #define RAYGUI_IMPLEMENTATION
-#include <raygui.h>
+#include <raygui/raygui.h>
+
+#define CPROFILER_IMPLEMENTATION
+#include <cprofiler/cprofiler.h>
 
 #define ARR_LEN(arr) ( sizeof(arr) / sizeof(arr[0]) )
 #define FLIPPED(boolean) ( (boolean) ? 0 : 1 )
 
 typedef uint32_t b32;
+typedef uint8_t  u8;
+typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef int32_t  s32;
@@ -38,12 +44,35 @@ typedef struct {
     float   w; // Inverse mass
 } Particle;
 
+typedef struct {
+    u8 stretch : 1;
+    u8 shear   : 1;
+    u8 bend    : 1;
+} ClothFlags;
+
+typedef struct  {
+    u32 width;
+    u32 height; 
+    f32 spacing; 
+    f32 compliance;
+    ClothFlags flags;
+} ClothParameters;
+
 static const Vector3 gravity = { 0.0f, -9.81f, 0.0f };
 
 // Unsafe: Can go past array bounds. Assumes pointer is array start
-u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width, u32 height, f32 spacing, f32 compliance) { 
+u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothParameters params) { 
+    CPROFILE("Create Cloth");
+
+    u32 width      = params.width;
+    u32 height     = params.height;
+    f32 spacing    = params.spacing;
+    f32 compliance = params.compliance;
+    ClothFlags flags = params.flags;
+
     float shear_distance = sqrtf(spacing*spacing + spacing*spacing); 
     u32 n_constraints = 0;
+
     for (u32 h = 0; h < height; h++) {
         for (u32 w = 0; w < width; w++) {
             f32 x = -(f32)w * spacing;
@@ -60,7 +89,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
             };
             
             // Horizontal stretch
-            if (w < width - 1) {
+            if (flags.stretch && w < width - 1) {
                 *constraints = (DistanceConstraint) {
                     .p1 = h*width + w, 
                     .p2 = h*width + w + 1, 
@@ -73,7 +102,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
             }
 
             // Vertical stretch
-            if (h < height - 1) {
+            if (flags.stretch && h < height - 1) {
                 *constraints = (DistanceConstraint) {
                     .p1 = h*width + w, 
                     .p2 = h*width + w + width, 
@@ -86,7 +115,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
             }
             
             // Shear #1
-            if (h < height - 1 && w < width - 1) {
+            if (flags.shear && h < height - 1 && w < width - 1) {
                 *constraints = (DistanceConstraint) {
                     .p1 = h*width + w, 
                     .p2 = h*width + w + (width + 1), 
@@ -99,7 +128,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
             }
 
             // Shear #2
-            if (h < height - 1 && w > 0) {
+            if (flags.shear && h < height - 1 && w > 0) {
                 *constraints = (DistanceConstraint) {
                     .p1 = h*width + w, 
                     .p2 = h*width + w + (width - 1), 
@@ -119,8 +148,10 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, u32 width
 
 int main(void) {
 
+    cprofiler_create(200000);
+
     InitWindow(1080, 720, "XPBD");
-    SetTargetFPS(180);
+    SetTargetFPS(60);
     Camera camera = {
         .position   = { 0.0f, 3.0f, 17.5f },
         .target     = { 0.0f, 3.0f,  0.0f },
@@ -129,8 +160,8 @@ int main(void) {
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    const u32 width = 25;
-    const u32 height = 25;
+    const u32 width = 15;
+    const u32 height = 15;
     const u32 n_particles = width * height;
 
     // Changeable in GUI
@@ -139,7 +170,14 @@ int main(void) {
 
     Particle particles[n_particles];
     DistanceConstraint constraints[width * height * 4]; // Allocate more than needed
-    const u32 n_constraints = create_cloth(particles, constraints, width, height, 2.0f, dynamic_compliance);
+    ClothParameters params = { 
+        .width   = width, 
+        .height  = height, 
+        .spacing = 2.0f, 
+        .compliance = dynamic_compliance, 
+        .flags = {.stretch=1, .shear=1, .bend=0} 
+    };
+    const u32 n_constraints = create_cloth(particles, constraints, params);
 
     // Rotate the cloth
     for (u32 p = 0; p < n_particles; p++) {
@@ -160,12 +198,15 @@ int main(void) {
     f64 prev_time = GetTime();
 
     while (!WindowShouldClose()) {
+        CPROFILER_FRAME_START();
+        CPROFILE("While loop");
+
         f64 time = GetTime();
         f64 dt = (time - prev_time) / dynamic_steps;
         prev_time = time;
 
         for (u32 s = 0; s < dynamic_steps; s++) {
-            
+            CPROFILE("Step");
             /* Predict positions
                vel_n <-- vel_(n-1) + acc_(n-1)*dt  
                pos_n <-- pos_(n-1) + vel_n*dt     */
@@ -253,6 +294,9 @@ int main(void) {
         GuiSlider((Rectangle){10,125,250,25}, "0", "25", &float_step, 0, 25.0f);
         dynamic_steps = (u32)(float_step + 0.5f);
         
+        CProfilerNode* call_tree = cprofiler_get_call_tree();
+        char* call_tree_str = cprofiler_get_call_tree_str(call_tree);
+
         BeginDrawing();
             ClearBackground(RAYWHITE);
             DrawFPS(5, 5);
@@ -270,6 +314,8 @@ int main(void) {
             f32 estimated_memory_kb = estimated_memory / 1024.0f;
             sprintf(estimated_memory_str, "Estimated memory: %f KB", (f64)estimated_memory_kb);
             DrawText(estimated_memory_str, 450, 5, 20, GRAY);
+            
+            DrawText(call_tree_str, 5, 200, 16, GRAY); 
 
             BeginMode3D(camera);
                 for (u32 p = 0; p < n_particles; p++) {
@@ -281,8 +327,9 @@ int main(void) {
                     DrawLine3D(p1->pos, p2->pos, GREEN);
                 }
             EndMode3D();
-        EndDrawing();
+        EndDrawing(); 
     }
     
+    cprofiler_destroy();
     CloseWindow();
 }
