@@ -5,29 +5,34 @@
 */
 #define _POSIX_C_SOURCE 199309L
 
-#include <raylib.h>
-#include <raymath.h>
+//////////////////////////////////
+// Standard library
 #include <stdint.h>
 #include <stdio.h>
 
+//////////////////////////////////
+// Libraries
+#include <raylib.h>
+#include <raymath.h>
+#include <vulkan/vulkan.h>
+
+//////////////////////////////////
+// Single-header file libraries
 #define RAYGUI_IMPLEMENTATION
 #include <raygui/raygui.h>
 
 #define CPROFILER_IMPLEMENTATION
 #include <cprofiler/cprofiler.h>
 
-#define ARR_LEN(arr) ( sizeof(arr) / sizeof(arr[0]) )
-#define FLIPPED(boolean) ( (boolean) ? 0 : 1 )
+//////////////////////////////////
+// Project headers
+#include <base/base.h>
+#include <gpu/gpu.h>
 
-typedef uint32_t b32;
-typedef uint8_t  u8;
-typedef uint16_t u16;
-typedef uint32_t u32;
-typedef uint64_t u64;
-typedef int32_t  s32;
-typedef int64_t  s64;
-typedef float    f32;
-typedef double   f64;
+//////////////////////////////////
+// Project source
+#include <base/base.c>
+#include <gpu/gpu.c>
 
 typedef struct {
     u32   p1;
@@ -144,11 +149,14 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
         }
     }
     return n_constraints;
-} 
+}
 
 int main(void) {
 
     cprofiler_create(200000);
+
+    VulkanContext vk = {0};
+    vk_create_instance(&vk);
 
     InitWindow(1080, 720, "XPBD");
     SetTargetFPS(60);
@@ -332,4 +340,5 @@ int main(void) {
     
     cprofiler_destroy();
     CloseWindow();
+    vk_destroy(&vk);
 }
