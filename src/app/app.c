@@ -7,8 +7,10 @@
 
 //////////////////////////////////
 // Standard library
+#include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 //////////////////////////////////
 // Libraries
@@ -28,6 +30,7 @@
 // Project headers
 #include <base/base.h>
 #include <gpu/gpu.h>
+#include <shaders/shared.h> // Particle, shader argument structs
 
 //////////////////////////////////
 // Project source
@@ -42,12 +45,6 @@ typedef struct {
     float lambda;
 } DistanceConstraint;
 
-typedef struct {
-    Vector3 prev_pos;
-    Vector3 pos;
-    Vector3 vel;
-    float   w; // Inverse mass
-} Particle;
 
 typedef struct {
     u8 stretch : 1;
@@ -157,6 +154,12 @@ int main(void) {
 
     VulkanContext vk = {0};
     vk_create_instance(&vk);
+    vk_pick_physical_device(&vk);
+    vk_create_device(&vk);
+    vk_create_arenas(&vk);
+    vk_create_pipeline_layout(&vk);
+    vk_create_commands(&vk);
+    VkPipeline predict_pipeline = vk_create_compute_pipeline(&vk, "build/shaders/predict.spv");
 
     InitWindow(1080, 720, "XPBD");
     SetTargetFPS(60);
@@ -168,15 +171,17 @@ int main(void) {
         .projection = CAMERA_PERSPECTIVE,
     };
     
-    const u32 width = 15;
-    const u32 height = 15;
+    const u32 width = 20;
+    const u32 height = 20;
     const u32 n_particles = width * height;
 
     // Changeable in GUI
     f32 dynamic_compliance = 0.01f;
     u32 dynamic_steps      = 5;
 
-    Particle particles[n_particles];
+    // READBACK memory: the CPU still reads the particles a lot (solve, drawing).
+    GpuPtr particles_gpu = gpu_malloc(&vk, n_particles * sizeof(Particle), 16, GPU_MEM_READBACK);
+    Particle* particles  = particles_gpu.cpu;
     DistanceConstraint constraints[width * height * 4]; // Allocate more than needed
     ClothParameters params = { 
         .width   = width, 
@@ -215,18 +220,22 @@ int main(void) {
 
         for (u32 s = 0; s < dynamic_steps; s++) {
             CPROFILE("Step");
-            /* Predict positions
+            /* Predict positions (GPU, src/shaders/predict.slang)
                vel_n <-- vel_(n-1) + acc_(n-1)*dt  
                pos_n <-- pos_(n-1) + vel_n*dt     */
-            for (u32 p = 0; p < n_particles; p++) {   
-                Particle* particle = &particles[p];
-                if (particle->w == 0.0f) { // Skip fixed particles
-                    continue;
-                } 
-                particle->prev_pos = particle->pos;
-                particle->vel      = Vector3Add(particle->vel, Vector3Scale(gravity,       (f32)dt));
-                particle->pos      = Vector3Add(particle->pos, Vector3Scale(particle->vel, (f32)dt));
-            }       
+            { 
+            CPROFILE("Predict (GPU)");
+            PredictArgs args = {
+                .particles = particles_gpu.gpu,
+                .gravity   = gravity,
+                .dt        = (f32)dt,
+                .count     = n_particles,
+            };
+            u32 groups = (n_particles + PREDICT_GROUP_SIZE - 1) / PREDICT_GROUP_SIZE;
+            vk_begin(&vk);
+            vk_dispatch(&vk, predict_pipeline, &args, sizeof(args), groups);
+            vk_wait(&vk, vk_submit(&vk)); // the CPU solve below needs the results
+            }
 
             // Solve distance constraints
             for (u32 c = 0; c < n_constraints; c++) {
@@ -340,5 +349,6 @@ int main(void) {
     
     cprofiler_destroy();
     CloseWindow();
+    vk_destroy_pipeline(&vk, predict_pipeline);
     vk_destroy(&vk);
 }

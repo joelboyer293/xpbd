@@ -1,5 +1,3 @@
-#include <vulkan/vulkan.h>
-
 #define VK_CHECK(call) do { \
     VkResult vk_check_result_ = (call); \
     if (vk_check_result_ != VK_SUCCESS) { \
@@ -8,6 +6,48 @@
     } \
 } while (0)
 
+// Max bytes of shader arguments (push constants). 128 is the minimum every GPU supports.
+#define GPU_ARGS_MAX_SIZE 128
+
+// A piece of GPU memory, seen from both sides.
 typedef struct {
-    VkInstance instance;
+    void* cpu; // read/write here from C (NULL for GPU_MEM_GPU)
+    u64   gpu; // pass this to shaders, it becomes a pointer there
+} GpuPtr;
+
+// What the memory is used for. gpu_malloc() picks the right memory type.
+typedef enum {
+    GPU_MEM_DEFAULT,  // CPU writes, GPU reads. VRAM, the CPU should never read it (very slow).
+    GPU_MEM_GPU,      // GPU only. VRAM the CPU can't map (GpuPtr.cpu is NULL), fill it with a GPU copy.
+    GPU_MEM_READBACK, // GPU writes, CPU reads. System RAM, cached for the CPU.
+    
+    GPU_MEM_COUNT,
+} GpuMemory;
+
+// One big buffer that gpu_malloc() hands out pieces of, front to back.
+typedef struct {
+    VkBuffer       buffer;
+    VkDeviceMemory memory;
+    u8*            cpu_base;
+    u64            gpu_base;
+    u64            size;
+    u64            offset; // next free byte
+} GpuArena;
+
+typedef struct {
+    VkInstance       instance;
+    VkPhysicalDevice physical_device;
+    u32              queue_family;
+    VkDevice         device;
+    VkQueue          queue;
+    GpuArena         arenas[GPU_MEM_COUNT];
+
+    // Shared by every compute pipeline: no descriptor sets, only GPU_ARGS_MAX_SIZE bytes of push constants.
+    VkPipelineLayout pipeline_layout;
+
+    // Recording and submitting work
+    VkCommandPool    cmd_pool;
+    VkCommandBuffer  cmd;
+    VkSemaphore      timeline;       // a u64 counter the GPU bumps when work finishes
+    u64              timeline_value; // last value we asked the GPU to signal
 } VulkanContext;

@@ -1,5 +1,3 @@
-#include <stdint.h>
-
 #define ARR_LEN(arr) ( sizeof(arr) / sizeof(arr[0]) )
 #define FLIPPED(boolean) ( (boolean) ? 0 : 1 )
 
