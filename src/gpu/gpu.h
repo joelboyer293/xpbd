@@ -51,3 +51,26 @@ typedef struct {
     VkSemaphore      timeline;       // a u64 counter the GPU bumps when work finishes
     u64              timeline_value; // last value we asked the GPU to signal
 } VulkanContext;
+
+
+void vk_create_instance(VulkanContext* vk);
+void vk_pick_physical_device(VulkanContext* vk);
+void vk_create_device(VulkanContext* vk);
+void vk_create_pipeline_layout(VulkanContext* vk);
+void vk_create_commands(VulkanContext* vk);
+void vk_destroy(VulkanContext* vk);
+
+u32    vk_find_memory_type(VulkanContext* vk, u32 type_bits, VkMemoryPropertyFlags wanted);
+void   vk_create_arena(VulkanContext* vk, GpuArena* arena, u64 size, VkMemoryPropertyFlags wanted);
+void   vk_create_arenas(VulkanContext* vk);
+void   vk_destroy_arena(VulkanContext* vk, GpuArena* arena);
+GpuPtr gpu_malloc(VulkanContext* vk, u64 size, u64 align, GpuMemory memory);
+
+VkPipeline vk_create_compute_pipeline(VulkanContext* vk, const char* spv_path, const char* kernel_name);
+void       vk_destroy_pipeline(VulkanContext* vk, VkPipeline pipeline);
+
+void vk_wait(VulkanContext* vk, u64 value);
+void vk_begin(VulkanContext* vk);
+void vk_dispatch(VulkanContext* vk, VkPipeline pipeline, const void* args, u32 args_size, u32 group_count);
+void vk_barrier(VulkanContext* vk, VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access);
+u64  vk_submit(VulkanContext* vk);
