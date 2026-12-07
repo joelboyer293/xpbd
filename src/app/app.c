@@ -30,7 +30,7 @@
 // Project headers
 #include <base/base.h>
 #include <gpu/gpu.h>
-#include <shaders/shared.h> // Particle, shader argument structs
+#include <shaders/shared.h>
 
 //////////////////////////////////
 // Project source
@@ -44,7 +44,6 @@ typedef struct {
     float compliance;
     float lambda;
 } DistanceConstraint;
-
 
 typedef struct {
     u8 stretch : 1;
@@ -159,7 +158,7 @@ int main(void) {
     vk_create_arenas(&vk);
     vk_create_pipeline_layout(&vk);
     vk_create_commands(&vk);
-    
+
     VkPipeline predict_pipeline = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_predict");
     VkPipeline solve_pipeline   = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_solve");
     VkPipeline update_pipeline  = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_update");
@@ -181,6 +180,7 @@ int main(void) {
     // Changeable in GUI
     f32 dynamic_compliance = 0.01f;
     u32 dynamic_steps      = 5;
+    f32 dynamic_timescale  = 2.0f;
 
     // READBACK memory: the CPU still reads the particles a lot (solve, drawing).
     GpuPtr particles_gpu = gpu_malloc(&vk, n_particles * sizeof(Particle), 16, GPU_MEM_READBACK);
@@ -218,8 +218,11 @@ int main(void) {
         CPROFILE("While loop");
 
         f64 time = GetTime();
-        f64 dt = (time - prev_time) / dynamic_steps;
+        f64 dt = (f64)dynamic_timescale * (time - prev_time) / dynamic_steps;
         prev_time = time;
+        if (dt == 0) { 
+            goto xpbd_end; // Time stopped: Skip simulation
+        }
 
         for (u32 s = 0; s < dynamic_steps; s++) {
             CPROFILE("Step");
@@ -275,9 +278,8 @@ int main(void) {
             vk_dispatch(&vk, update_pipeline, &args, sizeof(args), groups);
             vk_wait(&vk, vk_submit(&vk));
             }
-
-        
         }
+        xpbd_end:
 
         // Anchoring particles
         if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { goto ray_collision_end; }
@@ -313,12 +315,18 @@ int main(void) {
         for (u32 c = 0; c < n_constraints; c++) {
             constraints[c].compliance = dynamic_compliance;
         }
+        //
         char dynamic_step_str[128];
         f32 float_step = (f32)(dynamic_steps);
         sprintf(dynamic_step_str, "Step per frame: %u", dynamic_steps);
         DrawText(dynamic_step_str, 10, 105, 20, BLACK);
         GuiSlider((Rectangle){10,125,250,25}, "0", "25", &float_step, 0, 25.0f);
         dynamic_steps = (u32)(float_step + 0.5f);
+        //
+        char dynamic_timescale_str[128];
+        sprintf(dynamic_timescale_str, "Timescale: %f", (f64)dynamic_timescale);
+        DrawText(dynamic_timescale_str, 10, 150, 20, BLACK);
+        GuiSlider((Rectangle){10,175,250,25}, "0", "5", &dynamic_timescale, 0, 5.0f);
         
         CProfilerNode* call_tree = cprofiler_get_call_tree();
         char* call_tree_str = cprofiler_get_call_tree_str(call_tree);
