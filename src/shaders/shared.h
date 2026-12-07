@@ -1,15 +1,13 @@
-// Types shared by C and Slang. Included by app.c (after base.h and raylib.h)
-// and by the shaders. One definition, so both sides always agree on the layout
-// (slangc uses -fvk-use-scalar-layout, which matches C struct layout).
-#pragma once
+#ifndef SHARED_H
+#define SHARED_H
 
 #ifdef __SLANG__
-    #define GPU_PTR(T) T*   // a real pointer in the shader...
+    #define GPU_PTR(T) T*  
     typedef float3 Vector3;
     typedef uint   u32;
     typedef float  f32;
 #else
-    #define GPU_PTR(T) u64  // ...and its address (GpuPtr.gpu) in C
+    #define GPU_PTR(T) u64
 #endif
 
 typedef struct {
@@ -19,11 +17,19 @@ typedef struct {
     f32     w; // inverse mass, 0 = fixed
 } Particle;
 
-// predict.slang
-#define PREDICT_GROUP_SIZE 64
+#define DEFAULT_GROUP_SIZE 64
+
 typedef struct {
     GPU_PTR(Particle) particles;
     Vector3           gravity;
     f32               dt;
     u32               count;
-} PredictArgs;
+} XPBDPredictArgs;
+
+typedef struct {
+    GPU_PTR(Particle) particles;
+    f32               dt;
+    u32               count;
+} XPBDUpdateArgs;
+
+#endif // SHARED_H

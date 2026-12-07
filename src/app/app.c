@@ -159,7 +159,10 @@ int main(void) {
     vk_create_arenas(&vk);
     vk_create_pipeline_layout(&vk);
     vk_create_commands(&vk);
-    VkPipeline predict_pipeline = vk_create_compute_pipeline(&vk, "build/shaders/predict.spv");
+    
+    VkPipeline predict_pipeline = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_predict");
+    VkPipeline solve_pipeline   = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_solve");
+    VkPipeline update_pipeline  = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_update");
 
     InitWindow(1080, 720, "XPBD");
     SetTargetFPS(60);
@@ -220,21 +223,19 @@ int main(void) {
 
         for (u32 s = 0; s < dynamic_steps; s++) {
             CPROFILE("Step");
-            /* Predict positions (GPU, src/shaders/predict.slang)
-               vel_n <-- vel_(n-1) + acc_(n-1)*dt  
-               pos_n <-- pos_(n-1) + vel_n*dt     */
+    
             { 
             CPROFILE("Predict (GPU)");
-            PredictArgs args = {
+            XPBDPredictArgs args = {
                 .particles = particles_gpu.gpu,
                 .gravity   = gravity,
                 .dt        = (f32)dt,
                 .count     = n_particles,
             };
-            u32 groups = (n_particles + PREDICT_GROUP_SIZE - 1) / PREDICT_GROUP_SIZE;
+            u32 groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
             vk_begin(&vk);
             vk_dispatch(&vk, predict_pipeline, &args, sizeof(args), groups);
-            vk_wait(&vk, vk_submit(&vk)); // the CPU solve below needs the results
+            vk_wait(&vk, vk_submit(&vk));
             }
 
             // Solve distance constraints
@@ -262,12 +263,20 @@ int main(void) {
                 p2->pos = Vector3Add(p2->pos, delta2);
             }
             
-            // Update velocities
-            for (u32 p = 0; p < n_particles; p++) {
-                Particle* particle = &particles[p];
-                Vector3 pos_diff = Vector3Subtract(particle->pos, particle->prev_pos);
-                particles[p].vel = Vector3Scale(pos_diff, (f32)(1.0/dt));
+            { 
+            CPROFILE("Update Velocities (GPU)");
+            XPBDUpdateArgs args = {
+                .particles = particles_gpu.gpu,
+                .dt        = (f32)dt,
+                .count     = n_particles,
+            };
+            u32 groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+            vk_begin(&vk);
+            vk_dispatch(&vk, update_pipeline, &args, sizeof(args), groups);
+            vk_wait(&vk, vk_submit(&vk));
             }
+
+        
         }
 
         // Anchoring particles
@@ -349,6 +358,10 @@ int main(void) {
     
     cprofiler_destroy();
     CloseWindow();
+
     vk_destroy_pipeline(&vk, predict_pipeline);
+    vk_destroy_pipeline(&vk, solve_pipeline);
+    vk_destroy_pipeline(&vk, update_pipeline);
+
     vk_destroy(&vk);
 }

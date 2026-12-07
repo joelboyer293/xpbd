@@ -209,7 +209,7 @@ void vk_create_pipeline_layout(VulkanContext* vk) {
 }
 
 // Builds a compute pipeline from a SPIR-V file.
-VkPipeline vk_create_compute_pipeline(VulkanContext* vk, const char* spv_path) {
+VkPipeline vk_create_compute_pipeline(VulkanContext* vk, const char* spv_path, const char* kernel_name) {
     // Read the whole .spv file
     FILE* file = fopen(spv_path, "rb");
     if (!file) {
@@ -246,7 +246,7 @@ VkPipeline vk_create_compute_pipeline(VulkanContext* vk, const char* spv_path) {
             .sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .stage  = VK_SHADER_STAGE_COMPUTE_BIT,
             .module = module,
-            .pName  = "main", // entry point function in the shader
+            .pName  = kernel_name, 
         },
         .layout = vk->pipeline_layout,
     };
