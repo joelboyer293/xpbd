@@ -62,17 +62,19 @@ typedef struct  {
 static const Vector3 gravity = { 0.0f, -9.81f, 0.0f };
 
 // Unsafe: Can go past array bounds. Assumes pointer is array start
-u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothParameters params) { 
+u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothParameters params, s64* group_indices) { 
     CPROFILE("Create Cloth");
 
-    u32 width      = params.width;
-    u32 height     = params.height;
-    f32 spacing    = params.spacing;
-    f32 compliance = params.compliance;
+    u32 width        = params.width;
+    u32 height       = params.height;
+    f32 spacing      = params.spacing;
+    f32 compliance   = params.compliance;
     ClothFlags flags = params.flags;
 
     float shear_distance = sqrtf(spacing*spacing + spacing*spacing); 
     u32 n_constraints = 0;
+    const u32 n_particles  = width * height;
+    u32 group_indices_index = 0;
 
     for (u32 h = 0; h < height; h++) {
         for (u32 w = 0; w < width; w++) {
@@ -88,62 +90,79 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
                 .pos = { x, y, 0.0f }, 
                 .w = 10.0f
             };
-            
-            // Horizontal stretch
-            if (flags.stretch && w < width - 1) {
-                *constraints = (DistanceConstraint) {
-                    .p1 = h*width + w, 
-                    .p2 = h*width + w + 1, 
-                    .rest_distance = spacing, 
-                    .compliance = compliance/2, 
-                    .lambda = 0.0f
-                };
-                constraints++;
-                n_constraints++;
-            }
-
-            // Vertical stretch
-            if (flags.stretch && h < height - 1) {
-                *constraints = (DistanceConstraint) {
-                    .p1 = h*width + w, 
-                    .p2 = h*width + w + width, 
-                    .rest_distance = spacing, 
-                    .compliance = compliance/2, 
-                    .lambda = 0.0f
-                };
-                constraints++;
-                n_constraints++;
-            }
-            
-            // Shear #1
-            if (flags.shear && h < height - 1 && w < width - 1) {
-                *constraints = (DistanceConstraint) {
-                    .p1 = h*width + w, 
-                    .p2 = h*width + w + (width + 1), 
-                    .rest_distance = shear_distance, 
-                    .compliance = compliance*2, 
-                    .lambda = 0.0f
-                };
-                constraints++;
-                n_constraints++;
-            }
-
-            // Shear #2
-            if (flags.shear && h < height - 1 && w > 0) {
-                *constraints = (DistanceConstraint) {
-                    .p1 = h*width + w, 
-                    .p2 = h*width + w + (width - 1), 
-                    .rest_distance = shear_distance, 
-                    .compliance = compliance*2, 
-                    .lambda = 0.0f
-                };
-                constraints++;
-                n_constraints++;
-            }
-
             particles++;
         }
     }
+    
+
+    // Horizontal stretch
+    u32 i = 0;
+    group_indices[group_indices_index++] = n_constraints;
+    while ((flags.stretch) && (i < n_particles)) {
+        if (i % width != width - 1) {  
+            constraints[n_constraints] = (DistanceConstraint) {
+                .p1 = i, 
+                .p2 = i + 1, 
+                .rest_distance = spacing, 
+                .compliance = compliance, 
+                .lambda = 0.0f
+            };
+            n_constraints++;
+        }
+        i++;
+    }
+    
+    // Vertical stretch
+    i = 0;
+    group_indices[group_indices_index++] = n_constraints;
+    while ((flags.stretch) && (i < n_particles)) {
+        if (i + width < n_particles) {
+            constraints[n_constraints] = (DistanceConstraint) {
+                .p1 = i, 
+                .p2 = i + width, 
+                .rest_distance = spacing, 
+                .compliance = compliance, 
+                .lambda = 0.0f
+            };
+            n_constraints++;
+        }
+        i++;
+    }
+    
+    // Shear #1
+    i = 0;
+    group_indices[group_indices_index++] = n_constraints;
+    while ((flags.shear) && (i < n_particles)) {
+        if ((i % width != width - 1)  && (i + width < n_particles)) {
+            constraints[n_constraints] = (DistanceConstraint) {
+                .p1 = i, 
+                .p2 = i + 1 + width, 
+                .rest_distance = shear_distance, 
+                .compliance = compliance, 
+                .lambda = 0.0f
+            };
+            n_constraints++;
+        }
+        i++;
+    }
+
+    // Shear #2
+    i = 0;
+    group_indices[group_indices_index++] = n_constraints;
+    while ((flags.shear) && (i < n_particles)) {
+        if ((i % width != 0)  && (i + width < n_particles)) {
+            constraints[n_constraints] = (DistanceConstraint) {
+                .p1 = i, 
+                .p2 = i - 1 + width, 
+                .rest_distance = shear_distance, 
+                .compliance = compliance, 
+                .lambda = 0.0f
+            };
+            n_constraints++;
+        }
+        i++;
+    }   
+    
     return n_constraints;
 }
 
@@ -193,7 +212,9 @@ int main(void) {
         .compliance = dynamic_compliance, 
         .flags = {.stretch=1, .shear=1, .bend=0} 
     };
-    const u32 n_constraints = create_cloth(particles, constraints, params);
+
+    s64 group_indices[4] = {0};
+    const u32 n_constraints = create_cloth(particles, constraints, params, group_indices);
 
     // Rotate the cloth
     for (u32 p = 0; p < n_particles; p++) {
