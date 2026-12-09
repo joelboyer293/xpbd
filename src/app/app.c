@@ -38,14 +38,6 @@
 #include <gpu/gpu.c>
 
 typedef struct {
-    u32   p1;
-    u32   p2;
-    float rest_distance;
-    float compliance;
-    float lambda;
-} DistanceConstraint;
-
-typedef struct {
     u8 stretch : 1;
     u8 shear   : 1;
     u8 bend    : 1;
@@ -215,6 +207,9 @@ int main(void) {
 
     s64 group_indices[4] = {0};
     const u32 n_constraints = create_cloth(particles, constraints, params, group_indices);
+    for (int ind = 0; ind < 4; ind++) {
+        printf("group indices: %ld \n", group_indices[ind]) ;
+    }
 
     // Rotate the cloth
     for (u32 p = 0; p < n_particles; p++) {
@@ -254,7 +249,7 @@ int main(void) {
                 .particles = particles_gpu.gpu,
                 .gravity   = gravity,
                 .dt        = (f32)dt,
-                .count     = n_particles,
+                .particle_count     = n_particles,
             };
             u32 groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
             vk_begin(&vk);
@@ -292,7 +287,7 @@ int main(void) {
             XPBDUpdateArgs args = {
                 .particles = particles_gpu.gpu,
                 .dt        = (f32)dt,
-                .count     = n_particles,
+                .particle_count     = n_particles,
             };
             u32 groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
             vk_begin(&vk);
