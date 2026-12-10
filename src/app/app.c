@@ -100,7 +100,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
             }
         }
     }
-    
+
     // Vertical stretch
     for (u32 parity = 0; parity < 2; parity++) {
         group_indices[group_indices_index++] = n_constraints;
@@ -114,6 +114,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
         }
     }
 
+    // Shear #1
     for (u32 parity = 0; parity < 2; parity++) {
         group_indices[group_indices_index++] = n_constraints;
         for (u32 i = 0; (flags.shear) && (i < n_particles); i++) {
@@ -126,6 +127,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
         }
     }
 
+    // Shear #2
     for (u32 parity = 0; parity < 2; parity++) {
         group_indices[group_indices_index++] = n_constraints;
         for (u32 i = 0; (flags.shear) && (i < n_particles); i++) {
@@ -179,7 +181,7 @@ int main(void) {
     GpuPtr particles_gpu = gpu_malloc(&vk, n_particles * sizeof(Particle), 16, GPU_MEM_READBACK);
     Particle* particles  = particles_gpu.cpu;
 
-    GpuPtr constraints_gpu = gpu_malloc(&vk, n_particles*4 * sizeof(DistanceConstraint), 16, GPU_MEM_DEFAULT);
+    GpuPtr constraints_gpu = gpu_malloc(&vk, n_particles*4 * sizeof(DistanceConstraint), 16, GPU_MEM_READBACK);
     DistanceConstraint* constraints = constraints_gpu.cpu;
 
     ClothParameters params = { 
@@ -225,22 +227,20 @@ int main(void) {
             goto xpbd_end; // Time stopped: Skip simulation
         }
 
-        for (u32 s = 0; s < dynamic_steps; s++) {
-            CPROFILE("Step");
-    
-            { 
-            CPROFILE("Predict (GPU)");
-            XPBDPredictArgs args = {
+        { 
+        CPROFILE("XPBD");
+        vk_begin(&vk);
+        for (u32 s = 0; s < dynamic_steps; s++) {      
+            // Predict
+            XPBDPredictArgs predict_args = {
                 .particles = particles_gpu.gpu,
                 .gravity   = gravity,
                 .dt        = (f32)dt,
                 .particle_count     = n_particles,
             };
-            u32 groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
-            vk_begin(&vk);
-            vk_dispatch(&vk, predict_pipeline, &args, sizeof(args), groups);
-            vk_wait(&vk, vk_submit(&vk));
-            }
+            u32 predict_groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+            vk_dispatch(&vk, predict_pipeline, &predict_args, sizeof(predict_args), predict_groups);
+            vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
             // Solve distance constraints, one group at a time
             for (u32 g = 0; g < N_CONSTRAINT_GROUPS; g++) {
@@ -251,7 +251,7 @@ int main(void) {
                 else {
                     group_count = group_indices[g+1] - group_indices[g];
                 }
-                XPBDSolveArgs args = {
+                XPBDSolveArgs solve_args = {
                     .particles   = particles_gpu.gpu,
                     .constraints = constraints_gpu.gpu,
                     .constraint_start = group_indices[g],
@@ -259,25 +259,23 @@ int main(void) {
                     .dt = (f32)dt,
                 };
                 if (group_count == 0) { continue; }
-                u32 groups = (group_count + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
-                vk_begin(&vk);
-                vk_dispatch(&vk, solve_pipeline, &args, sizeof(args), groups);
-                vk_wait(&vk, vk_submit(&vk));
+                u32 solve_groups = (group_count + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+                vk_dispatch(&vk, solve_pipeline, &solve_args, sizeof(solve_args), solve_groups);
+                vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
             }
             
-            { 
-            CPROFILE("Update Velocities (GPU)");
-            XPBDUpdateArgs args = {
+            // Update velocities
+            XPBDUpdateArgs update_args = {
                 .particles = particles_gpu.gpu,
                 .dt        = (f32)dt,
                 .particle_count     = n_particles,
             };
-            u32 groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
-            vk_begin(&vk);
-            vk_dispatch(&vk, update_pipeline, &args, sizeof(args), groups);
-            vk_wait(&vk, vk_submit(&vk));
-            }
+            u32 update_groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+            vk_dispatch(&vk, update_pipeline, &update_args, sizeof(update_args), update_groups);
+            vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);          
         }
+        vk_wait(&vk, vk_submit(&vk));
+        }   
         xpbd_end:
 
         // Anchoring particles
