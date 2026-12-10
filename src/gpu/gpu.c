@@ -283,9 +283,11 @@ VkPipeline vk_create_compute_pipeline(VulkanContext* vk, const char* spv_path, c
 
 // Builds a graphics pipeline from a SPIR-V file holding both entry points.
 // No vertex buffers: the vertex shader reads its data through pointers, indexed by SV_VertexID.
-// Draws into the swapchain image with depth test and write, no blending.
+// depth_test: test against and write the depth image (3D). Off for 2D drawn on top, like UI.
+// alpha_blend: blend with what's already drawn using the output's alpha.
 VkPipeline vk_create_graphics_pipeline(VulkanContext* vk, const char* spv_path, const char* vertex_name,
-                                       const char* fragment_name, VkPrimitiveTopology topology) {
+                                       const char* fragment_name, VkPrimitiveTopology topology,
+                                       b32 depth_test, b32 alpha_blend) {
     VkShaderModule module = vk_load_shader_module(vk, spv_path);
 
     VkPipelineShaderStageCreateInfo stages[] = {
@@ -334,13 +336,21 @@ VkPipeline vk_create_graphics_pipeline(VulkanContext* vk, const char* spv_path, 
     };
     VkPipelineDepthStencilStateCreateInfo depth = {
         .sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-        .depthTestEnable  = VK_TRUE,
-        .depthWriteEnable = VK_TRUE,
+        .depthTestEnable  = depth_test ? VK_TRUE : VK_FALSE,
+        .depthWriteEnable = depth_test ? VK_TRUE : VK_FALSE,
         .depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL,
     };
+    // color = src * src_alpha + dst * (1 - src_alpha)
     VkPipelineColorBlendAttachmentState blend_attachment = {
-        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+        .blendEnable         = alpha_blend ? VK_TRUE : VK_FALSE,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp        = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .alphaBlendOp        = VK_BLEND_OP_ADD,
+        .colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
     };
     VkPipelineColorBlendStateCreateInfo blend = {
         .sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
@@ -668,6 +678,12 @@ void vk_begin_rendering(VulkanContext* vk, const f32* clear_color) {
     VkRect2D   scissor  = { .extent = vk->swapchain_extent };
     vkCmdSetViewport(vk->cmd, 0, 1, &viewport);
     vkCmdSetScissor(vk->cmd, 0, 1, &scissor);
+}
+
+// Only pixels inside `rect` (window pixels, top-left origin) are drawn, until the next call
+// or the next vk_begin_rendering(), which resets it to the whole window.
+void vk_set_scissor(VulkanContext* vk, VkRect2D rect) {
+    vkCmdSetScissor(vk->cmd, 0, 1, &rect);
 }
 
 // Runs `pipeline` for `vertex_count` vertices, between vk_begin_rendering() and vk_end_rendering().

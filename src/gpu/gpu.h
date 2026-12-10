@@ -92,13 +92,15 @@ GpuPtr gpu_malloc(VulkanContext* vk, u64 size, u64 align, GpuMemory memory);
 
 VkPipeline vk_create_compute_pipeline(VulkanContext* vk, const char* spv_path, const char* kernel_name);
 VkPipeline vk_create_graphics_pipeline(VulkanContext* vk, const char* spv_path, const char* vertex_name,
-                                       const char* fragment_name, VkPrimitiveTopology topology);
+                                       const char* fragment_name, VkPrimitiveTopology topology,
+                                       b32 depth_test, b32 alpha_blend);
 void       vk_destroy_pipeline(VulkanContext* vk, VkPipeline pipeline);
 
 void vk_wait(VulkanContext* vk, u64 value);
 void vk_begin(VulkanContext* vk);
 void vk_dispatch(VulkanContext* vk, VkPipeline pipeline, const void* args, u32 args_size, u32 group_count);
 void vk_begin_rendering(VulkanContext* vk, const f32* clear_color);
+void vk_set_scissor(VulkanContext* vk, VkRect2D rect);
 void vk_draw(VulkanContext* vk, VkPipeline pipeline, const void* args, u32 args_size, u32 vertex_count);
 void vk_end_rendering(VulkanContext* vk);
 void vk_barrier(VulkanContext* vk, VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access);

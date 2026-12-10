@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 //////////////////////////////////
 // Libraries
@@ -26,6 +27,9 @@
 #define CLAY_IMPLEMENTATION
 #include <clay/clay.h>
 
+#define STB_TRUETYPE_IMPLEMENTATION
+#include <stb/stb_truetype.h>
+
 #define CPROFILER_IMPLEMENTATION
 #include <cprofiler/cprofiler.h>
 
@@ -34,11 +38,13 @@
 #include <base/base.h>
 #include <gpu/gpu.h>
 #include <shaders/shared.h>
+#include <ui/ui.h>
 
 //////////////////////////////////
 // Project source
 #include <base/base.c>
 #include <gpu/gpu.c>
+#include <ui/ui.c>
 
 typedef struct {
     u8 stretch : 1;
@@ -75,10 +81,6 @@ Matrix perspective(f32 fovy_degrees, f32 aspect, f32 near, f32 far) {
     m.m14 = near * far / (near - far);
     m.m11 = -1.0f;
     return m;
-}
-
-void clay_error(Clay_ErrorData error) {
-    fprintf(stderr, "Clay: %.*s\n", error.errorText.length, error.errorText.chars);
 }
 
 // Unsafe: Can go past array bounds. Assumes pointer is array start
@@ -205,16 +207,12 @@ int main(void) {
     VkPipeline solve_pipeline       = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_solve");
     VkPipeline update_pipeline      = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_update");
     VkPipeline constraints_pipeline = vk_create_graphics_pipeline(&vk, "build/shaders/render.spv", "constraints_vertex",
-                                                                  "constraints_fragment", VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
+                                                                  "constraints_fragment", VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 1, 0);
     VkPipeline particles_pipeline   = vk_create_graphics_pipeline(&vk, "build/shaders/render.spv", "particles_vertex",
-                                                                  "particles_fragment", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                                                                  "particles_fragment", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, 0);
 
-    // UI layout. Nothing is declared or drawn with it yet.
-    u32 clay_memory_size = Clay_MinMemorySize();
-    void* clay_memory    = malloc(clay_memory_size);
-    Clay_Initialize(Clay_CreateArenaWithCapacityAndMemory(clay_memory_size, clay_memory),
-                    (Clay_Dimensions){ (f32)window_width, (f32)window_height },
-                    (Clay_ErrorHandler){ .errorHandlerFunction = clay_error });
+    Ui ui;
+    ui_create(&ui, &vk, "assets/fonts/DejaVuSans.ttf");
 
     Camera camera = {
         .position = { 0.0f, 3.0f, 17.5f },
@@ -264,23 +262,36 @@ int main(void) {
 
     f64 prev_time = (f64)SDL_GetTicksNS() / 1e9;
 
-    // Window title stats, refreshed every second
-    f64 stats_time   = prev_time;
-    u32 stats_frames = 0;
+    // Stats shown in the UI, refreshed every second
+    f64  stats_time   = prev_time;
+    u32  stats_frames = 0;
+    char fps_str[64]         = "";
+    char particles_str[64];
+    char constraints_str[64];
+    snprintf(particles_str,   sizeof(particles_str),   "%u particles",   n_particles);
+    snprintf(constraints_str, sizeof(constraints_str), "%u constraints", n_constraints);
 
     b32 running = 1;
     while (running) {
         CPROFILER_FRAME_START();
         CPROFILE("While loop");
 
+        Vector2 wheel = {0};
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) running = 0;
             if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) running = 0;
+            if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                wheel.x += event.wheel.x;
+                wheel.y += event.wheel.y;
+            }
         }
+        Vector2 mouse;
+        b32 mouse_down = (SDL_GetMouseState(&mouse.x, &mouse.y) & SDL_BUTTON_LMASK) != 0;
 
-        f64 time = (f64)SDL_GetTicksNS() / 1e9;
-        f64 dt = (f64)dynamic_timescale * (time - prev_time) / dynamic_steps;
+        f64 time          = (f64)SDL_GetTicksNS() / 1e9;
+        f64 frame_seconds = time - prev_time;
+        f64 dt            = (f64)dynamic_timescale * frame_seconds / dynamic_steps;
         prev_time = time;
 
         // Waits for the previous frame's GPU work, which ran while we did the CPU work above.
@@ -364,6 +375,25 @@ int main(void) {
             vk_draw(&vk, particles_pipeline, &particles_args, sizeof(particles_args), 6 * n_particles);
 
         vk_end_rendering(&vk);
+
+        ui_begin(&ui, mouse, mouse_down, wheel, (f32)frame_seconds);
+        CLAY({ .layout = { .padding = CLAY_PADDING_ALL(10) } }) {
+            CLAY({
+                .id              = CLAY_ID("Stats"),
+                .layout          = { .padding = CLAY_PADDING_ALL(12), .childGap = 4, .layoutDirection = CLAY_TOP_TO_BOTTOM },
+                .backgroundColor = Clay_Hovered() ? (Clay_Color){ 220, 230, 255, 230 } : (Clay_Color){ 255, 255, 255, 230 },
+                .cornerRadius    = CLAY_CORNER_RADIUS(8),
+            }) {
+                Clay_TextElementConfig* text = CLAY_TEXT_CONFIG({ .fontSize = 20, .textColor = { 80, 80, 80, 255 } });
+                CLAY_TEXT(ui_string(fps_str),         text);
+                CLAY_TEXT(ui_string(particles_str),   text);
+                CLAY_TEXT(ui_string(constraints_str), text);
+            }
+        }
+
+        vk_begin_rendering(&vk, NULL);
+            ui_draw(&ui, &vk);
+        vk_end_rendering(&vk);
         }
 
         vk_submit(&vk);
@@ -371,10 +401,7 @@ int main(void) {
         stats_frames++;
         if (time - stats_time >= 1.0) {
             f64 fps = stats_frames / (time - stats_time);
-            char title[256];
-            snprintf(title, sizeof(title), "XPBD | %.0f FPS | %.2f ms | %u particles | %u constraints",
-                     fps, 1000.0 / fps, n_particles, n_constraints);
-            SDL_SetWindowTitle(window, title);
+            snprintf(fps_str, sizeof(fps_str), "%.0f FPS (%.2f ms)", fps, 1000.0 / fps);
             stats_time   = time;
             stats_frames = 0;
         }
@@ -387,9 +414,9 @@ int main(void) {
     vk_destroy_pipeline(&vk, update_pipeline);
     vk_destroy_pipeline(&vk, constraints_pipeline);
     vk_destroy_pipeline(&vk, particles_pipeline);
+    ui_destroy(&ui, &vk);
 
     vk_destroy(&vk);
-    free(clay_memory);
     SDL_DestroyWindow(window);
     SDL_Quit();
 }

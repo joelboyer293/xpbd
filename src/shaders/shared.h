@@ -3,7 +3,9 @@
 
 #ifdef __SLANG__
     #define GPU_PTR(T) T*  
+    typedef float2   Vector2;
     typedef float3   Vector3;
+    typedef float4   Vector4;
     typedef float4x4 Matrix; // row-major in memory (slangc -matrix-layout-row-major), like raymath's Matrix
     typedef uint   u32;
     typedef float  f32;
@@ -64,5 +66,23 @@ typedef struct {
     Vector3           camera_up;
     f32               radius;
 } DrawParticlesArgs;
+
+// One UI rectangle or text glyph, drawn as 6 vertices
+typedef struct {
+    Vector2 pos;           // top-left corner, pixels from the window's top-left
+    Vector2 size;          // pixels
+    Vector2 uv_min;        // font atlas pixels (text only)
+    Vector2 uv_max;
+    Vector4 color;         // RGBA, 0..1
+    Vector4 corner_radius; // pixels: top-left, top-right, bottom-left, bottom-right
+    u32     textured;      // 1: alpha comes from the font atlas
+} UiQuad;
+
+typedef struct {
+    GPU_PTR(UiQuad) quads;
+    GPU_PTR(u32)    atlas; // font atlas, 1 byte per pixel, 4 pixels per u32
+    Vector2         screen_size;
+    u32             atlas_width;
+} DrawUiArgs;
 
 #endif // SHARED_H
