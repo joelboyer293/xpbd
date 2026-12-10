@@ -268,79 +268,85 @@ int main(void) {
         CPROFILER_FRAME_START();
         CPROFILE("While loop");
 
+        // Get inputs
         Vector2 wheel = {0};
+        Vector2 mouse = {0};
+        b32 mouse_down = (SDL_GetMouseState(&mouse.x, &mouse.y) & SDL_BUTTON_LMASK) != 0;
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT) running = 0;
-            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) running = 0;
-            if (event.type == SDL_EVENT_MOUSE_WHEEL) {
-                wheel.x += event.wheel.x;
-                wheel.y += event.wheel.y;
+            switch (event.type) {
+                case SDL_EVENT_QUIT:
+                    running = 0; 
+                    break;
+                case SDL_EVENT_KEY_DOWN:
+                    if (event.key.key == SDLK_ESCAPE) {
+                        running = 0; 
+                    }
+                    break;
+                case SDL_EVENT_MOUSE_WHEEL:
+                    wheel.x += event.wheel.x;
+                    wheel.y += event.wheel.y;   
+                    break;
             }
         }
-        Vector2 mouse;
-        b32 mouse_down = (SDL_GetMouseState(&mouse.x, &mouse.y) & SDL_BUTTON_LMASK) != 0;
-
+        
+        // Time keeping
         f64 time          = (f64)SDL_GetTicksNS() / 1e9;
         f64 frame_seconds = time - prev_time;
         f64 dt            = (f64)dynamic_timescale * frame_seconds / dynamic_steps;
         prev_time = time;
-
-        // Waits for the previous frame's GPU work, which ran while we did the CPU work above.
+   
+        // Start recording work for compute and graphics.
         vk_begin(&vk);
+        
+        // Prepare XPBD shader args
+        if (dt == 0) { goto xpbd_end; }
+        XPBDPredictArgs predict_args = { particles_gpu.gpu, gravity, (f32)dt, n_particles };
+        XPBDSolveArgs solve_args = { 
+            .particles   = particles_gpu.gpu, 
+            .constraints = constraints_gpu.gpu,
+            .constraint_start = 0,
+            .constraint_count = 0,
+            .dt = (f32)dt,
+            .compliance = dynamic_compliance,
+        };
+        XPBDUpdateArgs update_args = { particles_gpu.gpu, (f32)dt, n_particles };
 
-        if (dt != 0) { 
-        CPROFILE("XPBD");
+        // Prepare XPBD shader groups
+        u32 predict_groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+        u32 update_groups  = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+        u32 solve_groups   = 0;
+
+        // XPBD loop sent to GPU
         for (u32 s = 0; s < dynamic_steps; s++) {      
-            // Predict
-            XPBDPredictArgs predict_args = {
-                .particles = particles_gpu.gpu,
-                .gravity   = gravity,
-                .dt        = (f32)dt,
-                .particle_count     = n_particles,
-            };
-            u32 predict_groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+            // Predict positions
             vk_dispatch(&vk, predict_pipeline, &predict_args, sizeof(predict_args), predict_groups);
             vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
             // Solve distance constraints, one group at a time
-            for (u32 g = 0; g < CLOTH_CONSTRAINT_GROUPS; g++) {
-                u32 group_count;
-                if (g == CLOTH_CONSTRAINT_GROUPS - 1) {
-                    group_count = n_constraints - group_indices[g];
+            for (u32 group = 0; group < CLOTH_CONSTRAINT_GROUPS; group++) {
+                solve_args.constraint_start = group_indices[group];
+                solve_args.constraint_count = n_constraints - group_indices[group];
+                if (group != CLOTH_CONSTRAINT_GROUPS - 1) {
+                    solve_args.constraint_count = group_indices[group+1] - group_indices[group];
                 }
-                else {
-                    group_count = group_indices[g+1] - group_indices[g];
+                if (solve_args.constraint_count == 0) { 
+                    continue; 
                 }
-                XPBDSolveArgs solve_args = {
-                    .particles   = particles_gpu.gpu,
-                    .constraints = constraints_gpu.gpu,
-                    .constraint_start = group_indices[g],
-                    .constraint_count = group_count,
-                    .dt = (f32)dt,
-                    .compliance = dynamic_compliance,
-                };
-                if (group_count == 0) { continue; }
-                u32 solve_groups = (group_count + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+                solve_groups = (solve_args.constraint_count + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
                 vk_dispatch(&vk, solve_pipeline, &solve_args, sizeof(solve_args), solve_groups);
                 vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
             }
-            
+
             // Update velocities
-            XPBDUpdateArgs update_args = {
-                .particles = particles_gpu.gpu,
-                .dt        = (f32)dt,
-                .particle_count     = n_particles,
-            };
-            u32 update_groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
             vk_dispatch(&vk, update_pipeline, &update_args, sizeof(update_args), update_groups);
-            vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);          
-        } // for steps
-        }
+            vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);           
+        } 
+        xpbd_end:
 
         // Nothing to show while minimised, and the swapchain may have a size of 0
         if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
-        CPROFILE("Drawing");
+        
         vk_barrier(&vk, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
         f32 aspect = (f32)vk.swapchain_extent.width / (f32)vk.swapchain_extent.height;
@@ -388,8 +394,10 @@ int main(void) {
         vk_end_rendering(&vk);
         }
 
+        // Submit compute and graphics work to GPU
         vk_submit(&vk);
 
+        // Time keeping 
         stats_frames++;
         if (time - stats_time >= 1.0) {
             f64 fps = stats_frames / (time - stats_time);
@@ -397,7 +405,8 @@ int main(void) {
             stats_time   = time;
             stats_frames = 0;
         }
-    }
+
+    } // while running 
     
     cprofiler_destroy();
 
@@ -406,9 +415,11 @@ int main(void) {
     vk_destroy_pipeline(&vk, update_pipeline);
     vk_destroy_pipeline(&vk, constraints_pipeline);
     vk_destroy_pipeline(&vk, particles_pipeline);
+
     clay_ui_destroy(&ui, &vk);
 
     vk_destroy(&vk);
+
     SDL_DestroyWindow(window);
     SDL_Quit();
 }
