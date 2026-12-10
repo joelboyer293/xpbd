@@ -1,10 +1,10 @@
 // Clay UI drawn with Vulkan.
 //
 // Every frame:
-//     ui_begin(&ui, ...);          // after vk_begin(): ui_draw() writes GPU memory the previous frame used
+//     clay_ui_begin(&ui, ...);     // after vk_begin(): clay_ui_draw() writes GPU memory the previous frame used
 //     CLAY({ ... }) { ... }        // declare the layout
 //     vk_begin_rendering(&vk, NULL);
-//     ui_draw(&ui, &vk);
+//     clay_ui_draw(&ui, &vk);
 //     vk_end_rendering(&vk);
 //
 // Supported: rectangles (rounded corners), text, borders (square corners), clipping.
@@ -37,12 +37,12 @@ typedef struct {
     VkExtent2D      screen;
 
     void*           clay_memory;
-} Ui;
+} ClayUI;
 
-void ui_create(Ui* ui, VulkanContext* vk, const char* font_path);
-void ui_begin(Ui* ui, Vector2 mouse, b32 mouse_down, Vector2 wheel, f32 frame_seconds);
-void ui_draw(Ui* ui, VulkanContext* vk);
-void ui_destroy(Ui* ui, VulkanContext* vk);
+void clay_ui_create(ClayUI* ui, VulkanContext* vk, const char* font_path);
+void clay_ui_begin(ClayUI* ui, Vector2 mouse, b32 mouse_down, Vector2 wheel, f32 frame_seconds);
+void clay_ui_draw(ClayUI* ui, VulkanContext* vk);
+void clay_ui_destroy(ClayUI* ui, VulkanContext* vk);
 
-// A Clay_String for a C string. The characters must stay alive until ui_draw().
-Clay_String ui_string(const char* chars);
+// A Clay_String for a C string. The characters must stay alive until clay_ui_draw().
+Clay_String clay_ui_string(const char* chars);

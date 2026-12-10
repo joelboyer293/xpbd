@@ -52,7 +52,7 @@ typedef struct {
     u8 bend    : 1;
 } ClothFlags;
 
-#define N_CONSTRAINT_GROUPS 8
+#define CLOTH_CONSTRAINT_GROUPS 8
 
 typedef struct  {
     u32 width;
@@ -174,6 +174,7 @@ int main(void) {
 
     cprofiler_create(200000);
 
+    // SDL initialization with a window
     const u32 window_width  = 1920;
     const u32 window_height = 1080;
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -186,6 +187,7 @@ int main(void) {
         exit(1);
     }
 
+    // Vulkan initialization
     VulkanContext vk = {0};
     u32 instance_extension_count;
     const char* const* instance_extensions = SDL_Vulkan_GetInstanceExtensions(&instance_extension_count);
@@ -203,75 +205,65 @@ int main(void) {
     SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height);
     vk_create_swapchain(&vk, (u32)pixel_width, (u32)pixel_height);
 
-    VkPipeline predict_pipeline     = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_predict");
-    VkPipeline solve_pipeline       = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_solve");
-    VkPipeline update_pipeline      = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_update");
+    // Compute shaders
+    VkPipeline predict_pipeline = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_predict");
+    VkPipeline solve_pipeline   = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_solve");
+    VkPipeline update_pipeline  = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_update");
+
+    // Graphics Shaders
     VkPipeline constraints_pipeline = vk_create_graphics_pipeline(&vk, "build/shaders/render.spv", "constraints_vertex",
                                                                   "constraints_fragment", VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 1, 0);
     VkPipeline particles_pipeline   = vk_create_graphics_pipeline(&vk, "build/shaders/render.spv", "particles_vertex",
-                                                                  "particles_fragment", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, 0);
-
-    Ui ui;
-    ui_create(&ui, &vk, "assets/fonts/DejaVuSans.ttf");
-
-    Camera camera = {
-        .position = { 0.0f, 3.0f, 17.5f },
-        .target   = { 0.0f, 3.0f,  0.0f },
-        .up       = { 0.0f, 1.0f,  0.0f },
-        .fovy     = 45.0f,
-    };
+                                                                  "particles_fragment", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 1, 0); 
     
-    const u32 width = 100;
-    const u32 height = 100;
+    // Allocate cloth on the GPU
+    const u32 width  = 90;
+    const u32 height = 90;
     const u32 n_particles = width * height;
-
-    // Changeable in GUI (once there is one)
-    f32 dynamic_compliance = 0.01f;
-    u32 dynamic_steps      = 5;
-    f32 dynamic_timescale  = 2.0f;
-
     GpuPtr particles_gpu = gpu_malloc(&vk, n_particles * sizeof(Particle), 16, GPU_MEM_DEFAULT);
     Particle* particles  = particles_gpu.cpu;
-
     GpuPtr constraints_gpu = gpu_malloc(&vk, n_particles*4 * sizeof(DistanceConstraint), 16, GPU_MEM_DEFAULT);
     DistanceConstraint* constraints = constraints_gpu.cpu;
 
-    ClothParameters params = { 
-        .width   = width, 
-        .height  = height, 
-        .spacing = 2.0f, 
-        .flags = {.stretch=1, .shear=1, .bend=0} 
-    };
-
-    s64 group_indices[N_CONSTRAINT_GROUPS] = {0};
+    // Instantiate rotated cloth with anchored top corners
+    ClothParameters params = { width, height, .spacing = 2.0f, .flags = {.stretch=1, .shear=1, .bend=0} };
+    s64 group_indices[CLOTH_CONSTRAINT_GROUPS] = {0};
     const u32 n_constraints = create_cloth(particles, constraints, params, group_indices);
-    for (int ind = 0; ind < N_CONSTRAINT_GROUPS; ind++) {
-        printf("group indices: %ld \n", group_indices[ind]) ;
-    }
-
-    // Rotate the cloth
     for (u32 p = 0; p < n_particles; p++) {
         Particle* particle = &particles[p]; 
         particle->pos = Vector3RotateByAxisAngle(particle->pos, (Vector3){1, 0, 0}, 1.0f);
         particle->prev_pos = particle->pos;
     }
-
-    // Anchor top 2 corners
     particles[0].w       = 0;
     particles[width-1].w = 0;
 
-    f64 prev_time = (f64)SDL_GetTicksNS() / 1e9;
-
-    // Stats shown in the UI, refreshed every second
-    f64  stats_time   = prev_time;
+    // UI
+    ClayUI ui;
+    clay_ui_create(&ui, &vk, "assets/fonts/DejaVuSans.ttf");
+    
+    // UI information
+    f64  stats_time   = 0;
     u32  stats_frames = 0;
-    char fps_str[64]         = "";
+    char fps_str[64]  = "";
     char particles_str[64];
     char constraints_str[64];
-    snprintf(particles_str,   sizeof(particles_str),   "%u particles",   n_particles);
+    snprintf(particles_str  , sizeof(particles_str)  , "%u particles"  , n_particles  );
     snprintf(constraints_str, sizeof(constraints_str), "%u constraints", n_constraints);
 
+    // Modifiable parameters in GUI
+    f32 dynamic_compliance = 0.0001f;
+    u32 dynamic_steps      = 5;
+    f32 dynamic_timescale  = 2.0f;
+
     b32 running = 1;
+    Camera camera = {
+        .position = { -100.0f, -25.0f, 200.5f },
+        .target   = { -100.0f, -25.0f,  0.0f },
+        .up       = { 0.0f, 1.0f,  0.0f },
+        .fovy     = 45.0f,
+    };
+    f64 prev_time = (f64)SDL_GetTicksNS() / 1e9;
+
     while (running) {
         CPROFILER_FRAME_START();
         CPROFILE("While loop");
@@ -312,9 +304,9 @@ int main(void) {
             vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
             // Solve distance constraints, one group at a time
-            for (u32 g = 0; g < N_CONSTRAINT_GROUPS; g++) {
+            for (u32 g = 0; g < CLOTH_CONSTRAINT_GROUPS; g++) {
                 u32 group_count;
-                if (g == N_CONSTRAINT_GROUPS - 1) {
+                if (g == CLOTH_CONSTRAINT_GROUPS - 1) {
                     group_count = n_constraints - group_indices[g];
                 }
                 else {
@@ -376,7 +368,7 @@ int main(void) {
 
         vk_end_rendering(&vk);
 
-        ui_begin(&ui, mouse, mouse_down, wheel, (f32)frame_seconds);
+        clay_ui_begin(&ui, mouse, mouse_down, wheel, (f32)frame_seconds);
         CLAY({ .layout = { .padding = CLAY_PADDING_ALL(10) } }) {
             CLAY({
                 .id              = CLAY_ID("Stats"),
@@ -385,14 +377,14 @@ int main(void) {
                 .cornerRadius    = CLAY_CORNER_RADIUS(8),
             }) {
                 Clay_TextElementConfig* text = CLAY_TEXT_CONFIG({ .fontSize = 20, .textColor = { 80, 80, 80, 255 } });
-                CLAY_TEXT(ui_string(fps_str),         text);
-                CLAY_TEXT(ui_string(particles_str),   text);
-                CLAY_TEXT(ui_string(constraints_str), text);
+                CLAY_TEXT(clay_ui_string(fps_str),         text);
+                CLAY_TEXT(clay_ui_string(particles_str),   text);
+                CLAY_TEXT(clay_ui_string(constraints_str), text);
             }
         }
 
         vk_begin_rendering(&vk, NULL);
-            ui_draw(&ui, &vk);
+            clay_ui_draw(&ui, &vk);
         vk_end_rendering(&vk);
         }
 
@@ -414,7 +406,7 @@ int main(void) {
     vk_destroy_pipeline(&vk, update_pipeline);
     vk_destroy_pipeline(&vk, constraints_pipeline);
     vk_destroy_pipeline(&vk, particles_pipeline);
-    ui_destroy(&ui, &vk);
+    clay_ui_destroy(&ui, &vk);
 
     vk_destroy(&vk);
     SDL_DestroyWindow(window);
