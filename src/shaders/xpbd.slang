@@ -40,8 +40,7 @@ void xpbd_solve(uint3 thread_id: SV_DispatchThreadID, uniform XPBDSolveArgs args
     f32 C = distance - constraint->rest_distance;
     Vector3 n = normalize(pos_diff);
 
-    f32 compliance = constraint->compliance;
-    f32 a = compliance / (args.dt * args.dt);
+    f32 a = args.compliance / (args.dt * args.dt);
     f32 dl = -C / (w_sum + a);
 
     Vector3 delta1 = n * -p1->w * dl;

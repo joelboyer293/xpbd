@@ -14,14 +14,17 @@
 
 //////////////////////////////////
 // Libraries
-#include <raylib.h>
-#include <raymath.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 
 //////////////////////////////////
 // Single-header file libraries
-#define RAYGUI_IMPLEMENTATION
-#include <raygui/raygui.h>
+#define RAYMATH_STATIC_INLINE // header-only, without libraylib
+#include <raymath.h>
+
+#define CLAY_IMPLEMENTATION
+#include <clay/clay.h>
 
 #define CPROFILER_IMPLEMENTATION
 #include <cprofiler/cprofiler.h>
@@ -49,11 +52,34 @@ typedef struct  {
     u32 width;
     u32 height; 
     f32 spacing; 
-    f32 compliance;
     ClothFlags flags;
 } ClothParameters;
 
 static const Vector3 gravity = { 0.0f, -9.81f, 0.0f };
+
+typedef struct {
+    Vector3 position;
+    Vector3 target;
+    Vector3 up;
+    f32     fovy; // degrees
+} Camera;
+
+// Projection for Vulkan's clip space: depth goes 0 (near) to 1 (far).
+// Y stays up because vk_begin_rendering() flips the viewport.
+Matrix perspective(f32 fovy_degrees, f32 aspect, f32 near, f32 far) {
+    f32 f = 1.0f / tanf(fovy_degrees * DEG2RAD * 0.5f);
+    Matrix m = {0};
+    m.m0  = f / aspect;
+    m.m5  = f;
+    m.m10 = far / (near - far);
+    m.m14 = near * far / (near - far);
+    m.m11 = -1.0f;
+    return m;
+}
+
+void clay_error(Clay_ErrorData error) {
+    fprintf(stderr, "Clay: %.*s\n", error.errorText.length, error.errorText.chars);
+}
 
 // Unsafe: Can go past array bounds. Assumes pointer is array start
 u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothParameters params, s64* group_indices) { 
@@ -62,7 +88,6 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
     u32 width        = params.width;
     u32 height       = params.height;
     f32 spacing      = params.spacing;
-    f32 compliance   = params.compliance;
     ClothFlags flags = params.flags;
 
     float shear_distance = sqrtf(spacing*spacing + spacing*spacing); 
@@ -95,7 +120,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
             if ((i % width != width - 1) && ((i % width) % 2 == parity)) {
                 constraints[n_constraints++] = (DistanceConstraint) {
                     .p1 = i, .p2 = i + 1,
-                    .rest_distance = spacing, .compliance = compliance, .lambda = 0.0f
+                    .rest_distance = spacing, .lambda = 0.0f
                 };
             }
         }
@@ -108,7 +133,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
             if ((i + width < n_particles) && ((i / width) % 2 == parity)) {
                 constraints[n_constraints++] = (DistanceConstraint) {
                     .p1 = i, .p2 = i + width,
-                    .rest_distance = spacing, .compliance = compliance, .lambda = 0.0f
+                    .rest_distance = spacing, .lambda = 0.0f
                 };
             }
         }
@@ -121,7 +146,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
             if ((i % width != width - 1) && (i + width < n_particles) && ((i / width) % 2 == parity)) {
                 constraints[n_constraints++] = (DistanceConstraint) {
                     .p1 = i, .p2 = i + 1 + width,
-                    .rest_distance = shear_distance, .compliance = compliance, .lambda = 0.0f
+                    .rest_distance = shear_distance, .lambda = 0.0f
                 };
             }
         }
@@ -134,7 +159,7 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
             if ((i % width != 0) && (i + width < n_particles) && ((i / width) % 2 == parity)) {
                 constraints[n_constraints++] = (DistanceConstraint) {
                     .p1 = i, .p2 = i - 1 + width,
-                    .rest_distance = shear_distance, .compliance = compliance, .lambda = 0.0f
+                    .rest_distance = shear_distance, .lambda = 0.0f
                 };
             }
         }
@@ -147,48 +172,76 @@ int main(void) {
 
     cprofiler_create(200000);
 
+    const u32 window_width  = 1920;
+    const u32 window_height = 1080;
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        exit(1);
+    }
+    SDL_Window* window = SDL_CreateWindow("XPBD", (int)window_width, (int)window_height, SDL_WINDOW_VULKAN);
+    if (!window) {
+        fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
+        exit(1);
+    }
+
     VulkanContext vk = {0};
-    vk_create_instance(&vk);
+    u32 instance_extension_count;
+    const char* const* instance_extensions = SDL_Vulkan_GetInstanceExtensions(&instance_extension_count);
+    vk_create_instance(&vk, instance_extensions, instance_extension_count);
+    if (!SDL_Vulkan_CreateSurface(window, vk.instance, NULL, &vk.surface)) {
+        fprintf(stderr, "SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+        exit(1);
+    }
     vk_pick_physical_device(&vk);
     vk_create_device(&vk);
     vk_create_arenas(&vk);
     vk_create_pipeline_layout(&vk);
     vk_create_commands(&vk);
+    int pixel_width, pixel_height;
+    SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height);
+    vk_create_swapchain(&vk, (u32)pixel_width, (u32)pixel_height);
 
-    VkPipeline predict_pipeline = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_predict");
-    VkPipeline solve_pipeline   = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_solve");
-    VkPipeline update_pipeline  = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_update");
+    VkPipeline predict_pipeline     = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_predict");
+    VkPipeline solve_pipeline       = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_solve");
+    VkPipeline update_pipeline      = vk_create_compute_pipeline(&vk, "build/shaders/xpbd.spv", "xpbd_update");
+    VkPipeline constraints_pipeline = vk_create_graphics_pipeline(&vk, "build/shaders/render.spv", "constraints_vertex",
+                                                                  "constraints_fragment", VK_PRIMITIVE_TOPOLOGY_LINE_LIST);
+    VkPipeline particles_pipeline   = vk_create_graphics_pipeline(&vk, "build/shaders/render.spv", "particles_vertex",
+                                                                  "particles_fragment", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
 
-    InitWindow(1080, 720, "XPBD");
-    SetTargetFPS(60);
+    // UI layout. Nothing is declared or drawn with it yet.
+    u32 clay_memory_size = Clay_MinMemorySize();
+    void* clay_memory    = malloc(clay_memory_size);
+    Clay_Initialize(Clay_CreateArenaWithCapacityAndMemory(clay_memory_size, clay_memory),
+                    (Clay_Dimensions){ (f32)window_width, (f32)window_height },
+                    (Clay_ErrorHandler){ .errorHandlerFunction = clay_error });
+
     Camera camera = {
-        .position   = { 0.0f, 3.0f, 17.5f },
-        .target     = { 0.0f, 3.0f,  0.0f },
-        .up         = { 0.0f, 1.0f,  0.0f },
-        .fovy       = 45.0f,
-        .projection = CAMERA_PERSPECTIVE,
+        .position = { 0.0f, 3.0f, 17.5f },
+        .target   = { 0.0f, 3.0f,  0.0f },
+        .up       = { 0.0f, 1.0f,  0.0f },
+        .fovy     = 45.0f,
     };
     
-    const u32 width = 20;
-    const u32 height = 20;
+    const u32 width = 100;
+    const u32 height = 100;
     const u32 n_particles = width * height;
 
-    // Changeable in GUI
+    // Changeable in GUI (once there is one)
     f32 dynamic_compliance = 0.01f;
     u32 dynamic_steps      = 5;
     f32 dynamic_timescale  = 2.0f;
 
-    GpuPtr particles_gpu = gpu_malloc(&vk, n_particles * sizeof(Particle), 16, GPU_MEM_READBACK);
+    GpuPtr particles_gpu = gpu_malloc(&vk, n_particles * sizeof(Particle), 16, GPU_MEM_DEFAULT);
     Particle* particles  = particles_gpu.cpu;
 
-    GpuPtr constraints_gpu = gpu_malloc(&vk, n_particles*4 * sizeof(DistanceConstraint), 16, GPU_MEM_READBACK);
+    GpuPtr constraints_gpu = gpu_malloc(&vk, n_particles*4 * sizeof(DistanceConstraint), 16, GPU_MEM_DEFAULT);
     DistanceConstraint* constraints = constraints_gpu.cpu;
 
     ClothParameters params = { 
         .width   = width, 
         .height  = height, 
         .spacing = 2.0f, 
-        .compliance = dynamic_compliance, 
         .flags = {.stretch=1, .shear=1, .bend=0} 
     };
 
@@ -204,32 +257,37 @@ int main(void) {
         particle->pos = Vector3RotateByAxisAngle(particle->pos, (Vector3){1, 0, 0}, 1.0f);
         particle->prev_pos = particle->pos;
     }
-    
-    Color color_buffer[n_particles];
-    for (u32 i = 0; i < n_particles; i++) {
-        color_buffer[i] = RED;
-    }
 
     // Anchor top 2 corners
-    color_buffer[0]       = BLUE; particles[0].w        = 0;
-    color_buffer[width-1] = BLUE; particles[width-1].w  = 0;  
+    particles[0].w       = 0;
+    particles[width-1].w = 0;
 
-    f64 prev_time = GetTime();
+    f64 prev_time = (f64)SDL_GetTicksNS() / 1e9;
 
-    while (!WindowShouldClose()) {
+    // Window title stats, refreshed every second
+    f64 stats_time   = prev_time;
+    u32 stats_frames = 0;
+
+    b32 running = 1;
+    while (running) {
         CPROFILER_FRAME_START();
         CPROFILE("While loop");
 
-        f64 time = GetTime();
-        f64 dt = (f64)dynamic_timescale * (time - prev_time) / dynamic_steps;
-        prev_time = time;
-        if (dt == 0) { 
-            goto xpbd_end; // Time stopped: Skip simulation
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT) running = 0;
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) running = 0;
         }
 
-        { 
-        CPROFILE("XPBD");
+        f64 time = (f64)SDL_GetTicksNS() / 1e9;
+        f64 dt = (f64)dynamic_timescale * (time - prev_time) / dynamic_steps;
+        prev_time = time;
+
+        // Waits for the previous frame's GPU work, which ran while we did the CPU work above.
         vk_begin(&vk);
+
+        if (dt != 0) { 
+        CPROFILE("XPBD");
         for (u32 s = 0; s < dynamic_steps; s++) {      
             // Predict
             XPBDPredictArgs predict_args = {
@@ -257,6 +315,7 @@ int main(void) {
                     .constraint_start = group_indices[g],
                     .constraint_count = group_count,
                     .dt = (f32)dt,
+                    .compliance = dynamic_compliance,
                 };
                 if (group_count == 0) { continue; }
                 u32 solve_groups = (group_count + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
@@ -273,100 +332,64 @@ int main(void) {
             u32 update_groups = (n_particles + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
             vk_dispatch(&vk, update_pipeline, &update_args, sizeof(update_args), update_groups);
             vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);          
+        } // for steps
         }
-        vk_wait(&vk, vk_submit(&vk));
-        }   
-        xpbd_end:
 
-        // Anchoring particles
-        if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { goto ray_collision_end; }
-        Ray ray = GetScreenToWorldRay(GetMousePosition(), camera);
-        for (u32 p = 0; p < n_particles; p++) {
-            RayCollision collision = GetRayCollisionSphere(ray, particles[p].pos, 0.25f);
-            if (collision.hit) {
-                particles[p].w = FLIPPED(particles[p].w);
-                color_buffer[p] = particles[p].w == 0 ? BLUE : RED;
-                goto ray_collision_end;
-            }
+        // Nothing to show while minimised, and the swapchain may have a size of 0
+        if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
+        CPROFILE("Drawing");
+        vk_barrier(&vk, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+
+        f32 aspect = (f32)vk.swapchain_extent.width / (f32)vk.swapchain_extent.height;
+        Matrix view      = MatrixLookAt(camera.position, camera.target, camera.up);
+        Matrix view_proj = MatrixMultiply(view, perspective(camera.fovy, aspect, 0.1f, 1000.0f)); // projection * view
+
+        const f32 clear_color[4] = { 245.0f / 255.0f, 245.0f / 255.0f, 245.0f / 255.0f, 1.0f };
+        vk_begin_rendering(&vk, clear_color);
+
+            DrawConstraintsArgs constraints_args = {
+                .view_proj   = view_proj,
+                .particles   = particles_gpu.gpu,
+                .constraints = constraints_gpu.gpu,
+            };
+            vk_draw(&vk, constraints_pipeline, &constraints_args, sizeof(constraints_args), 2 * n_constraints);
+
+            DrawParticlesArgs particles_args = {
+                .view_proj    = view_proj,
+                .particles    = particles_gpu.gpu,
+                .camera_right = { view.m0, view.m4, view.m8 }, // first row of the view matrix
+                .camera_up    = { view.m1, view.m5, view.m9 }, // second row
+                .radius       = 0.25f,
+            };
+            vk_draw(&vk, particles_pipeline, &particles_args, sizeof(particles_args), 6 * n_particles);
+
+        vk_end_rendering(&vk);
         }
-        ray_collision_end:
 
-        // Camera panning
-        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {   
-            Vector2 mouse_delta = GetMouseDelta();
-            camera.position.x  -= 0.02f * mouse_delta.x;
-            camera.position.y  += 0.02f * mouse_delta.y;
-            camera.target.x    -= 0.02f * mouse_delta.x;
-            camera.target.y    += 0.02f * mouse_delta.y;
+        vk_submit(&vk);
+
+        stats_frames++;
+        if (time - stats_time >= 1.0) {
+            f64 fps = stats_frames / (time - stats_time);
+            char title[256];
+            snprintf(title, sizeof(title), "XPBD | %.0f FPS | %.2f ms | %u particles | %u constraints",
+                     fps, 1000.0 / fps, n_particles, n_constraints);
+            SDL_SetWindowTitle(window, title);
+            stats_time   = time;
+            stats_frames = 0;
         }
-        
-        // Camera zoom
-        float wheel_move   = GetMouseWheelMove();
-        camera.position.z -= 2.0f * wheel_move;
-
-        // Dynamic settings
-        char dynamic_compliance_str[128];
-        sprintf(dynamic_compliance_str, "Compliance: %f", (f64)dynamic_compliance);
-        DrawText(dynamic_compliance_str, 10, 50, 20, BLACK);
-        GuiSlider((Rectangle){10,70,250,25}, "0", "0.35", &dynamic_compliance, 0, 0.35f);
-        for (u32 c = 0; c < n_constraints; c++) {
-            constraints[c].compliance = dynamic_compliance;
-        }
-        //
-        char dynamic_step_str[128];
-        f32 float_step = (f32)(dynamic_steps);
-        sprintf(dynamic_step_str, "Step per frame: %u", dynamic_steps);
-        DrawText(dynamic_step_str, 10, 105, 20, BLACK);
-        GuiSlider((Rectangle){10,125,250,25}, "0", "25", &float_step, 0, 25.0f);
-        dynamic_steps = (u32)(float_step + 0.5f);
-        //
-        char dynamic_timescale_str[128];
-        sprintf(dynamic_timescale_str, "Timescale: %f", (f64)dynamic_timescale);
-        DrawText(dynamic_timescale_str, 10, 150, 20, BLACK);
-        GuiSlider((Rectangle){10,175,250,25}, "0", "5", &dynamic_timescale, 0, 5.0f);
-        
-        CProfilerNode* call_tree = cprofiler_get_call_tree();
-        char* call_tree_str = cprofiler_get_call_tree_str(call_tree);
-
-        BeginDrawing();
-            ClearBackground(RAYWHITE);
-            DrawFPS(5, 5);
-
-            char n_particles_str[128];
-            sprintf(n_particles_str, "Particles: %u", n_particles);
-            DrawText(n_particles_str, 100, 5, 20, GRAY);
-
-            char n_constraints_str[128];
-            sprintf(n_constraints_str, "Constraints: %u", n_constraints);
-            DrawText(n_constraints_str, 250, 5, 20, GRAY);
-
-            char estimated_memory_str[128];
-            f32 estimated_memory = (f32)((n_constraints * sizeof(DistanceConstraint)) + (n_particles * sizeof(Particle)));
-            f32 estimated_memory_kb = estimated_memory / 1024.0f;
-            sprintf(estimated_memory_str, "Estimated memory: %f KB", (f64)estimated_memory_kb);
-            DrawText(estimated_memory_str, 450, 5, 20, GRAY);
-            
-            DrawText(call_tree_str, 5, 200, 16, GRAY); 
-
-            BeginMode3D(camera);
-                for (u32 p = 0; p < n_particles; p++) {
-                    DrawSphereWires(particles[p].pos, 0.25f, 3, 3, color_buffer[p]); 
-                }
-                for (u32 c = 0; c < n_constraints; c++) {
-                    Particle* p1 = &particles[constraints[c].p1];
-                    Particle* p2 = &particles[constraints[c].p2];
-                    DrawLine3D(p1->pos, p2->pos, GREEN);
-                }
-            EndMode3D();
-        EndDrawing(); 
     }
     
     cprofiler_destroy();
-    CloseWindow();
 
     vk_destroy_pipeline(&vk, predict_pipeline);
     vk_destroy_pipeline(&vk, solve_pipeline);
     vk_destroy_pipeline(&vk, update_pipeline);
+    vk_destroy_pipeline(&vk, constraints_pipeline);
+    vk_destroy_pipeline(&vk, particles_pipeline);
 
     vk_destroy(&vk);
+    free(clay_memory);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
 }

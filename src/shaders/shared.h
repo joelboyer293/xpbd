@@ -3,7 +3,8 @@
 
 #ifdef __SLANG__
     #define GPU_PTR(T) T*  
-    typedef float3 Vector3;
+    typedef float3   Vector3;
+    typedef float4x4 Matrix; // row-major in memory (slangc -matrix-layout-row-major), like raymath's Matrix
     typedef uint   u32;
     typedef float  f32;
 #else
@@ -21,7 +22,6 @@ typedef struct {
     u32  p1;
     u32  p2;
     f32  rest_distance;
-    f32  compliance;
     f32  lambda;
 } DistanceConstraint;
 
@@ -40,6 +40,7 @@ typedef struct {
     u32 constraint_start;
     u32 constraint_count;
     f32 dt;
+    f32 compliance;
 } XPBDSolveArgs;
 
 typedef struct {
@@ -47,5 +48,21 @@ typedef struct {
     f32               dt;
     u32               particle_count;
 } XPBDUpdateArgs;
+
+// Draws 2 vertices per constraint (LINE_LIST)
+typedef struct {
+    Matrix                      view_proj;
+    GPU_PTR(Particle)           particles;
+    GPU_PTR(DistanceConstraint) constraints;
+} DrawConstraintsArgs;
+
+// Draws 6 vertices per particle: a camera-facing square, cut to a circle by the fragment shader
+typedef struct {
+    Matrix            view_proj;
+    GPU_PTR(Particle) particles;
+    Vector3           camera_right;
+    Vector3           camera_up;
+    f32               radius;
+} DrawParticlesArgs;
 
 #endif // SHARED_H
