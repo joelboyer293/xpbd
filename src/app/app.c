@@ -43,6 +43,8 @@ typedef struct {
     u8 bend    : 1;
 } ClothFlags;
 
+#define N_CONSTRAINT_GROUPS 8
+
 typedef struct  {
     u32 width;
     u32 height; 
@@ -86,75 +88,56 @@ u32 create_cloth(Particle* particles, DistanceConstraint* constraints, ClothPara
         }
     }
     
-
     // Horizontal stretch
-    u32 i = 0;
-    group_indices[group_indices_index++] = n_constraints;
-    while ((flags.stretch) && (i < n_particles)) {
-        if (i % width != width - 1) {  
-            constraints[n_constraints] = (DistanceConstraint) {
-                .p1 = i, 
-                .p2 = i + 1, 
-                .rest_distance = spacing, 
-                .compliance = compliance, 
-                .lambda = 0.0f
-            };
-            n_constraints++;
+    for (u32 parity = 0; parity < 2; parity++) {
+        group_indices[group_indices_index++] = n_constraints;
+        for (u32 i = 0; (flags.stretch) && (i < n_particles); i++) {
+            if ((i % width != width - 1) && ((i % width) % 2 == parity)) {
+                constraints[n_constraints++] = (DistanceConstraint) {
+                    .p1 = i, .p2 = i + 1,
+                    .rest_distance = spacing, .compliance = compliance, .lambda = 0.0f
+                };
+            }
         }
-        i++;
     }
     
     // Vertical stretch
-    i = 0;
-    group_indices[group_indices_index++] = n_constraints;
-    while ((flags.stretch) && (i < n_particles)) {
-        if (i + width < n_particles) {
-            constraints[n_constraints] = (DistanceConstraint) {
-                .p1 = i, 
-                .p2 = i + width, 
-                .rest_distance = spacing, 
-                .compliance = compliance, 
-                .lambda = 0.0f
-            };
-            n_constraints++;
+    for (u32 parity = 0; parity < 2; parity++) {
+        group_indices[group_indices_index++] = n_constraints;
+        for (u32 i = 0; (flags.stretch) && (i < n_particles); i++) {
+            if ((i + width < n_particles) && ((i / width) % 2 == parity)) {
+                constraints[n_constraints++] = (DistanceConstraint) {
+                    .p1 = i, .p2 = i + width,
+                    .rest_distance = spacing, .compliance = compliance, .lambda = 0.0f
+                };
+            }
         }
-        i++;
-    }
-    
-    // Shear #1
-    i = 0;
-    group_indices[group_indices_index++] = n_constraints;
-    while ((flags.shear) && (i < n_particles)) {
-        if ((i % width != width - 1)  && (i + width < n_particles)) {
-            constraints[n_constraints] = (DistanceConstraint) {
-                .p1 = i, 
-                .p2 = i + 1 + width, 
-                .rest_distance = shear_distance, 
-                .compliance = compliance, 
-                .lambda = 0.0f
-            };
-            n_constraints++;
-        }
-        i++;
     }
 
-    // Shear #2
-    i = 0;
-    group_indices[group_indices_index++] = n_constraints;
-    while ((flags.shear) && (i < n_particles)) {
-        if ((i % width != 0)  && (i + width < n_particles)) {
-            constraints[n_constraints] = (DistanceConstraint) {
-                .p1 = i, 
-                .p2 = i - 1 + width, 
-                .rest_distance = shear_distance, 
-                .compliance = compliance, 
-                .lambda = 0.0f
-            };
-            n_constraints++;
+    for (u32 parity = 0; parity < 2; parity++) {
+        group_indices[group_indices_index++] = n_constraints;
+        for (u32 i = 0; (flags.shear) && (i < n_particles); i++) {
+            if ((i % width != width - 1) && (i + width < n_particles) && ((i / width) % 2 == parity)) {
+                constraints[n_constraints++] = (DistanceConstraint) {
+                    .p1 = i, .p2 = i + 1 + width,
+                    .rest_distance = shear_distance, .compliance = compliance, .lambda = 0.0f
+                };
+            }
         }
-        i++;
-    }   
-    
+    }
+
+    for (u32 parity = 0; parity < 2; parity++) {
+        group_indices[group_indices_index++] = n_constraints;
+        for (u32 i = 0; (flags.shear) && (i < n_particles); i++) {
+            if ((i % width != 0) && (i + width < n_particles) && ((i / width) % 2 == parity)) {
+                constraints[n_constraints++] = (DistanceConstraint) {
+                    .p1 = i, .p2 = i - 1 + width,
+                    .rest_distance = shear_distance, .compliance = compliance, .lambda = 0.0f
+                };
+            }
+        }
+    }
+
     return n_constraints;
 }
 
@@ -193,10 +176,12 @@ int main(void) {
     u32 dynamic_steps      = 5;
     f32 dynamic_timescale  = 2.0f;
 
-    // READBACK memory: the CPU still reads the particles a lot (solve, drawing).
     GpuPtr particles_gpu = gpu_malloc(&vk, n_particles * sizeof(Particle), 16, GPU_MEM_READBACK);
     Particle* particles  = particles_gpu.cpu;
-    DistanceConstraint constraints[width * height * 4]; // Allocate more than needed
+
+    GpuPtr constraints_gpu = gpu_malloc(&vk, n_particles*4 * sizeof(DistanceConstraint), 16, GPU_MEM_DEFAULT);
+    DistanceConstraint* constraints = constraints_gpu.cpu;
+
     ClothParameters params = { 
         .width   = width, 
         .height  = height, 
@@ -205,9 +190,9 @@ int main(void) {
         .flags = {.stretch=1, .shear=1, .bend=0} 
     };
 
-    s64 group_indices[4] = {0};
+    s64 group_indices[N_CONSTRAINT_GROUPS] = {0};
     const u32 n_constraints = create_cloth(particles, constraints, params, group_indices);
-    for (int ind = 0; ind < 4; ind++) {
+    for (int ind = 0; ind < N_CONSTRAINT_GROUPS; ind++) {
         printf("group indices: %ld \n", group_indices[ind]) ;
     }
 
@@ -257,29 +242,27 @@ int main(void) {
             vk_wait(&vk, vk_submit(&vk));
             }
 
-            // Solve distance constraints
-            for (u32 c = 0; c < n_constraints; c++) {
-                DistanceConstraint* constraint = &constraints[c];
-                Particle* p1 = &particles[constraint->p1];
-                Particle* p2 = &particles[constraint->p2];
-
-                f32 w_sum = p1->w + p2->w;
-                if (w_sum == 0.0f) { continue; } // Two fixed particles
-
-                Vector3 pos_diff = Vector3Subtract(p2->pos, p1->pos); 
-                f32 distance = Vector3Length(pos_diff);
-                f32 C = distance - constraint->rest_distance;
-                Vector3 n = Vector3Normalize(pos_diff);
-
-                f32 compliance = constraint->compliance;
-                f32 a  = (f32)((f64)compliance / (dt*dt));
-                f32 dl = -C / (w_sum + a);
-
-                Vector3 delta1 = Vector3Scale(n, -p1->w * dl);
-                Vector3 delta2 = Vector3Scale(n,  p2->w * dl);
-
-                p1->pos = Vector3Add(p1->pos, delta1);
-                p2->pos = Vector3Add(p2->pos, delta2);
+            // Solve distance constraints, one group at a time
+            for (u32 g = 0; g < N_CONSTRAINT_GROUPS; g++) {
+                u32 group_count;
+                if (g == N_CONSTRAINT_GROUPS - 1) {
+                    group_count = n_constraints - group_indices[g];
+                }
+                else {
+                    group_count = group_indices[g+1] - group_indices[g];
+                }
+                XPBDSolveArgs args = {
+                    .particles   = particles_gpu.gpu,
+                    .constraints = constraints_gpu.gpu,
+                    .constraint_start = group_indices[g],
+                    .constraint_count = group_count,
+                    .dt = (f32)dt,
+                };
+                if (group_count == 0) { continue; }
+                u32 groups = (group_count + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
+                vk_begin(&vk);
+                vk_dispatch(&vk, solve_pipeline, &args, sizeof(args), groups);
+                vk_wait(&vk, vk_submit(&vk));
             }
             
             { 
