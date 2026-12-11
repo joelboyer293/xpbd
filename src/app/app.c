@@ -326,13 +326,14 @@ int main(void) {
             // Solve distance constraints, one group at a time
             for (u32 group = 0; group < CLOTH_CONSTRAINT_GROUPS; group++) {
                 solve_args.constraint_start = group_indices[group];
-                solve_args.constraint_count = n_constraints - group_indices[group];
-                if (group != CLOTH_CONSTRAINT_GROUPS - 1) {
+                if (group < CLOTH_CONSTRAINT_GROUPS - 1) {
                     solve_args.constraint_count = group_indices[group+1] - group_indices[group];
+                } else {
+                    solve_args.constraint_count = n_constraints - group_indices[group];
                 }
-                if (solve_args.constraint_count == 0) { 
-                    continue; 
-                }
+
+                if (solve_args.constraint_count == 0) { continue; }
+
                 solve_groups = (solve_args.constraint_count + DEFAULT_GROUP_SIZE - 1) / DEFAULT_GROUP_SIZE;
                 vk_dispatch(&vk, solve_pipeline, &solve_args, sizeof(solve_args), solve_groups);
                 vk_barrier(&vk, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
@@ -344,36 +345,32 @@ int main(void) {
         } 
         xpbd_end:
 
-        // Nothing to show while minimised, and the swapchain may have a size of 0
-        if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
-        
+        // Skip rendering if minimized
+        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { goto rendering_end; }
         vk_barrier(&vk, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
-        f32 aspect = (f32)vk.swapchain_extent.width / (f32)vk.swapchain_extent.height;
+        // Prepare args for cloth rendering 
+        f32 aspect_ratio = (f32)vk.swapchain_extent.width / (f32)vk.swapchain_extent.height;
         Matrix view      = MatrixLookAt(camera.position, camera.target, camera.up);
-        Matrix view_proj = MatrixMultiply(view, perspective(camera.fovy, aspect, 0.1f, 1000.0f)); // projection * view
+        Matrix view_proj = MatrixMultiply(view, perspective(camera.fovy, aspect_ratio, 0.1f, 1000.0f)); // projection * view
+        const f32 clear_color[4] = { 0.9f, 0.9f, 0.9f, 1.0f };
 
-        const f32 clear_color[4] = { 245.0f / 255.0f, 245.0f / 255.0f, 245.0f / 255.0f, 1.0f };
+        DrawConstraintsArgs constraints_args = { view_proj, particles_gpu.gpu, constraints_gpu.gpu };
+        DrawParticlesArgs particles_args = {
+            .view_proj    = view_proj,
+            .particles    = particles_gpu.gpu,
+            .camera_right = { view.m0, view.m4, view.m8 }, // first row of the view matrix
+            .camera_up    = { view.m1, view.m5, view.m9 }, // second row
+            .radius       = 0.25f,
+        };
+        
+        // Render the cloth
         vk_begin_rendering(&vk, clear_color);
-
-            DrawConstraintsArgs constraints_args = {
-                .view_proj   = view_proj,
-                .particles   = particles_gpu.gpu,
-                .constraints = constraints_gpu.gpu,
-            };
-            vk_draw(&vk, constraints_pipeline, &constraints_args, sizeof(constraints_args), 2 * n_constraints);
-
-            DrawParticlesArgs particles_args = {
-                .view_proj    = view_proj,
-                .particles    = particles_gpu.gpu,
-                .camera_right = { view.m0, view.m4, view.m8 }, // first row of the view matrix
-                .camera_up    = { view.m1, view.m5, view.m9 }, // second row
-                .radius       = 0.25f,
-            };
-            vk_draw(&vk, particles_pipeline, &particles_args, sizeof(particles_args), 6 * n_particles);
-
+        vk_draw(&vk, constraints_pipeline, &constraints_args, sizeof(constraints_args), 2*n_constraints);
+        vk_draw(&vk, particles_pipeline, &particles_args, sizeof(particles_args), 6 * n_particles);
         vk_end_rendering(&vk);
 
+        // Clay UI layout creation
         clay_ui_begin(&ui, mouse, mouse_down, wheel, (f32)frame_seconds);
         CLAY({ .layout = { .padding = CLAY_PADDING_ALL(10) } }) {
             CLAY({
@@ -389,12 +386,13 @@ int main(void) {
             }
         }
 
+        // Render Clay UI
         vk_begin_rendering(&vk, NULL);
-            clay_ui_draw(&ui, &vk);
+        clay_ui_draw(&ui, &vk);
         vk_end_rendering(&vk);
-        }
-
+        
         // Submit compute and graphics work to GPU
+        rendering_end:
         vk_submit(&vk);
 
         // Time keeping 
@@ -406,7 +404,7 @@ int main(void) {
             stats_frames = 0;
         }
 
-    } // while running 
+    }
     
     cprofiler_destroy();
 
